@@ -1,0 +1,64 @@
+// IndexedDB-backed storage for saved items.
+// localStorage caps out around 5MB — a few dozen full articles — so extracted
+// article HTML lives in IndexedDB instead (hundreds of MB of headroom).
+// One-time migration pulls any existing items out of localStorage.
+
+const DB_NAME = "readlater";
+const STORE = "kv";
+const ITEMS_KEY = "rl_items";
+const LEGACY_LS_KEY = "rl_items";
+
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbGet(key) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, "readonly");
+    const req = tx.objectStore(STORE).get(key);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbSet(key, value) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, "readwrite");
+    tx.objectStore(STORE).put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function loadItems() {
+  try {
+    const items = await idbGet(ITEMS_KEY);
+    if (Array.isArray(items)) return items;
+
+    // Migrate pre-IndexedDB items saved in localStorage
+    const legacy = JSON.parse(localStorage.getItem(LEGACY_LS_KEY) || "[]");
+    if (legacy.length) {
+      await idbSet(ITEMS_KEY, legacy);
+      localStorage.removeItem(LEGACY_LS_KEY);
+    }
+    return legacy;
+  } catch {
+    // IndexedDB unavailable (rare) — fall back to localStorage
+    try { return JSON.parse(localStorage.getItem(LEGACY_LS_KEY) || "[]"); } catch { return []; }
+  }
+}
+
+export async function saveItems(items) {
+  try {
+    await idbSet(ITEMS_KEY, items);
+  } catch {
+    try { localStorage.setItem(LEGACY_LS_KEY, JSON.stringify(items)); } catch { /* storage unavailable */ }
+  }
+}

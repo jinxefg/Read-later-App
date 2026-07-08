@@ -1,4 +1,6 @@
 import { useState, useEffect } from "react";
+import DOMPurify from "dompurify";
+import { loadItems, saveItems } from "./storage";
 
 const P = {
   bg: "#0A090E",
@@ -42,13 +44,31 @@ async function processWithAI(content, source) {
   const res = await fetch("/api/process", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content: content.slice(0, 3000), source: source || "unknown" }),
+    body: JSON.stringify({ content: content.slice(0, 8000), source: source || "unknown" }),
   });
   if (!res.ok) {
     const errBody = await res.json().catch(() => ({}));
     throw new Error(errBody.error || `Request failed (${res.status})`);
   }
   return res.json();
+}
+
+// Fetches + extracts the readable article server-side (api/extract.js).
+// Returns null instead of throwing — extraction failing (paywall, JS-only
+// site) shouldn't block saving the link itself.
+async function extractArticle(url) {
+  try {
+    const res = await fetch("/api/extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    });
+    if (!res.ok) return null;
+    const article = await res.json();
+    return article.textContent ? article : null;
+  } catch {
+    return null;
+  }
 }
 
 // ── Icons (stroke only, no fill) ──────────────────────────────────────────────
@@ -98,13 +118,29 @@ function AddModal({ onClose, onSave, prefillUrl = "" }) {
     setLoading(true); setErr("");
     try {
       const src = tab === "url" ? url : (source || "Clipped text");
-      const meta = await processWithAI(content, src);
+
+      // URL saves: pull the actual article first, then let the AI work on
+      // real text instead of a bare URL string. Extraction failing is fine —
+      // we still save the link, just without full text.
+      const article = tab === "url" ? await extractArticle(url.trim()) : null;
+      const aiInput = article ? article.textContent : content;
+      const meta = await processWithAI(aiInput, src);
+
       onSave({
         id: (Date.now() + Math.random()).toString(36),
-        raw: content, url: tab === "url" ? url : "", source: src,
-        title: meta.title || "Untitled", category: meta.category || "Other",
-        summary: meta.summary || "", savedAt: new Date().toISOString(),
-        read: false, readTime: readTime(content),
+        raw: tab === "url" ? "" : content,
+        url: tab === "url" ? url.trim() : "",
+        source: src,
+        title: (article && article.title) || meta.title || "Untitled",
+        byline: (article && article.byline) || "",
+        siteName: (article && article.siteName) || "",
+        content: (article && article.content) || "",
+        category: meta.category || "Other",
+        summary: meta.summary || (article && article.excerpt) || "",
+        savedAt: new Date().toISOString(),
+        read: false,
+        readTime: readTime(article ? article.textContent : content),
+        extracted: !!article,
       });
     } catch {
       setErr("Couldn't process — try again.");
@@ -220,7 +256,8 @@ function Reader({ item, onClose, onToggleRead, onDelete }) {
           {item.title}
         </h1>
 
-        <div style={{ display: "flex", gap: 14, alignItems: "center", marginBottom: 20, color: P.muted, fontSize: 13 }}>
+        <div style={{ display: "flex", gap: 14, alignItems: "center", marginBottom: 20, color: P.muted, fontSize: 13, flexWrap: "wrap" }}>
+          {item.byline && <><span style={{ color: P.mutedLight }}>{item.byline}</span><span style={{ color: P.border }}>·</span></>}
           <span>{timeAgo(item.savedAt)}</span>
           <span style={{ color: P.border }}>·</span>
           <span>{item.readTime} min read</span>
@@ -232,11 +269,23 @@ function Reader({ item, onClose, onToggleRead, onDelete }) {
           </div>
         )}
 
-        {item.raw && (
+        {item.content ? (
+          <div
+            className="rl-article"
+            dangerouslySetInnerHTML={{
+              __html: DOMPurify.sanitize(item.content, { FORBID_TAGS: ["style"] }),
+            }}
+          />
+        ) : item.raw ? (
           <p style={{ color: P.text, fontSize: 16, lineHeight: 1.7, margin: "0 0 26px", whiteSpace: "pre-wrap" }}>
             {item.raw}
           </p>
-        )}
+        ) : item.url ? (
+          <p style={{ color: P.muted, fontSize: 14, lineHeight: 1.6, margin: "0 0 26px" }}>
+            Full text couldn't be extracted from this page (it may be paywalled
+            or rendered with JavaScript). Use “Open original” below.
+          </p>
+        ) : null}
 
         <div style={{ display: "flex", gap: 10 }}>
           {item.url && (
@@ -328,21 +377,25 @@ function Empty({ filtered }) {
 }
 
 // ── App ───────────────────────────────────────────────────────────────────────
-const STORAGE_KEY = "rl_items";
-
 export default function App() {
-  const [items, setItems] = useState(() => {
-    try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]"); } catch { return []; }
-  });
+  const [items, setItems] = useState([]);
+  const [loaded, setLoaded] = useState(false);
   const [cat, setCat] = useState("All");
   const [showAdd, setShowAdd] = useState(false);
   const [prefillUrl, setPrefillUrl] = useState("");
   const [reading, setReading] = useState(null);
   const [unreadOnly, setUnreadOnly] = useState(false);
 
+  // Items live in IndexedDB (see storage.js) — full article HTML would blow
+  // through localStorage's ~5MB cap fast. Load once, then persist on change,
+  // but never before the initial load has finished (it would wipe the store).
   useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(items)); } catch { /* storage full/unavailable */ }
-  }, [items]);
+    loadItems().then(stored => { setItems(stored); setLoaded(true); });
+  }, []);
+
+  useEffect(() => {
+    if (loaded) saveItems(items);
+  }, [items, loaded]);
 
   // Check URL params for share target (when installed as PWA)
   useEffect(() => {
@@ -379,6 +432,23 @@ export default function App() {
         textarea,input{outline:none}
         textarea::placeholder,input::placeholder{color:${P.muted}}
         button{-webkit-tap-highlight-color:transparent}
+        .rl-article{color:${P.text};font-size:17px;line-height:1.75;margin:0 0 26px;overflow-wrap:break-word}
+        .rl-article p{margin:0 0 1.1em}
+        .rl-article h1,.rl-article h2,.rl-article h3,.rl-article h4{color:${P.text};line-height:1.3;letter-spacing:-0.2px;margin:1.6em 0 0.6em}
+        .rl-article h2{font-size:21px}.rl-article h3{font-size:18px}
+        .rl-article a{color:${P.accent};text-decoration:none;border-bottom:1px solid ${P.accent}44}
+        .rl-article img,.rl-article video{max-width:100%;height:auto;border-radius:10px;margin:14px 0}
+        .rl-article figure{margin:14px 0}
+        .rl-article figcaption{color:${P.muted};font-size:13px;margin-top:6px}
+        .rl-article blockquote{margin:1.2em 0;padding:2px 0 2px 16px;border-left:3px solid ${P.accent}66;color:${P.mutedLight}}
+        .rl-article pre{background:${P.surface};border:1px solid ${P.border};border-radius:10px;padding:14px;overflow-x:auto;font-size:13.5px}
+        .rl-article code{background:${P.surface};border-radius:4px;padding:1px 5px;font-size:0.9em}
+        .rl-article pre code{background:none;padding:0}
+        .rl-article ul,.rl-article ol{padding-left:22px;margin:0 0 1.1em}
+        .rl-article li{margin-bottom:0.4em}
+        .rl-article hr{border:none;border-top:1px solid ${P.border};margin:1.6em 0}
+        .rl-article table{border-collapse:collapse;width:100%;font-size:14px;display:block;overflow-x:auto}
+        .rl-article td,.rl-article th{border:1px solid ${P.border};padding:7px 10px;text-align:left}
       `}</style>
 
       {/* Header */}

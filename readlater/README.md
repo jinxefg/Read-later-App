@@ -1,43 +1,44 @@
 # Later — read-it-later app
 
-A small read-later app: save a URL or a clipped block of text, and Claude
-automatically titles, categorizes, and summarizes it.
+A Pocket-style read-later app: save a URL and the app pulls the **full
+article text** (Mozilla Readability, the Firefox Reader View engine),
+then Claude titles, categorizes, and summarizes it. Installable as a PWA
+with share-target support, offline-capable app shell, and articles
+stored locally in IndexedDB.
 
-## What was fixed from the original snippet
+## Features
 
-The file you uploaded was an artifact-style single component, and had a
-few issues that would break it outside of Claude.ai:
-
-1. **Direct browser → Anthropic API call.** The original `processWithAI`
-   called `api.anthropic.com` straight from the client with no API key.
-   That only works inside Claude.ai's sandboxed artifact preview, which
-   proxies the request for you. On a real deployment this would fail
-   (no key → 401, and the browser would also be blocked by CORS even with
-   one). Fixed by moving the call into `api/process.js`, a Vercel
-   serverless function that holds the key server-side. The frontend now
-   calls `fetch("/api/process", ...)` instead.
-2. **Truncated source file.** The upload was missing a chunk (the body of
-   the `Reader` view and the start of the `Card` component) — looks like
-   a placeholder line literally saying "truncated lines 188-245" had
-   ended up pasted into the file. I rebuilt that section (article body,
-   "Open original" / "Share" buttons, the `Card` function signature) to
-   match the existing design system.
-3. **`sessionStorage` → `localStorage`.** Saved items were wiped every
-   time the tab closed. Switched to `localStorage` so your list persists
-   between visits.
-4. **Minor cleanup.** A no-op ternary (`prefillUrl ? "url" : "url"`) in
-   `AddModal`, and item `id` generation that could collide if you saved
-   twice in the same millisecond.
+- **Full article extraction** — save a URL and read the clean,
+  distraction-free article inside the app (`api/extract.js`). If a page
+  can't be extracted (paywall, JS-only rendering), the link still saves
+  with an AI summary and an "Open original" button.
+- **AI processing** — Claude generates title, category, and a 2–3
+  sentence summary from the real article text (`api/process.js`).
+- **Installable PWA** — add to home screen on Android/iOS. On Android
+  the app registers as a **share target**: share a link from any app →
+  "Later" → it lands in the save sheet. (iOS Safari doesn't support the
+  Web Share Target API; use Add to Home Screen + paste, or an iOS
+  Shortcut.)
+- **Offline** — the app shell is cached by a service worker and saved
+  articles live in IndexedDB, so reading works without a connection.
+- **Text clips** — paste any text with an optional source.
+- Read/unread, category filters, reader view, share/copy.
 
 ## Project structure
 
 ```
 .
 ├── api/
-│   └── process.js     # Serverless function — calls Anthropic, keeps the key secret
+│   ├── extract.js      # Serverless fn — fetches a URL, extracts the article (Readability)
+│   └── process.js      # Serverless fn — calls Anthropic, keeps the key secret
+├── public/
+│   ├── manifest.webmanifest  # PWA manifest incl. share_target
+│   ├── sw.js                 # Service worker (offline app shell)
+│   └── icons/                # App icons (incl. maskable + apple-touch)
 ├── src/
 │   ├── App.jsx         # The app
-│   └── main.jsx        # React entry point
+│   ├── storage.js      # IndexedDB persistence (migrates from localStorage)
+│   └── main.jsx        # React entry point + SW registration
 ├── index.html
 ├── package.json
 └── vite.config.js
@@ -49,7 +50,7 @@ few issues that would break it outside of Claude.ai:
 npm install
 ```
 
-You need the AI endpoint running too. The easiest way is the Vercel CLI,
+You need the API routes running too. The easiest way is the Vercel CLI,
 which serves both the frontend and `/api` together:
 
 ```bash
@@ -57,31 +58,41 @@ npm install -g vercel   # one-time
 vercel dev
 ```
 
-Create a `.env` file first (copy `.env.example`) with your real key:
+Create a `.env` file first with your real key:
 
 ```
 ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-(If you just run `npm run dev` with plain Vite, the page loads but Save &
-categorize will fail, since `/api/process` isn't served — `vercel dev` is
-what makes that route work locally.)
+(If you just run `npm run dev` with plain Vite, the page loads but
+saving will fail, since `/api/*` isn't served — `vercel dev` is what
+makes those routes work locally. The service worker only registers in
+production builds, so it never fights hot reload.)
 
 ## Deploying to Vercel
 
-1. Push this folder to a GitHub repo (or run `vercel` from inside it).
-2. Import the repo at https://vercel.com/new — it auto-detects Vite, no
-   build settings to change.
+1. Import the repo at https://vercel.com/new.
+2. **Set the Root Directory to `readlater/`** (this app lives in a
+   subfolder of the repo). Framework preset: Vite (auto-detected).
 3. In **Project Settings → Environment Variables**, add:
    - `ANTHROPIC_API_KEY` = your key from https://console.anthropic.com
-4. Deploy. `api/process.js` is picked up automatically as a serverless
-   function at `/api/process`.
+4. Deploy. `api/extract.js` and `api/process.js` are picked up
+   automatically as serverless functions.
 
 ## Notes
 
-- Data is stored in `localStorage`, per-browser. There's no backend
-  database, so saved items won't sync across devices.
-- The PWA "share target" handling (`?url=`, `?text=`, `?title=` query
-  params) is wired up in the code, but actually registering this as an
-  installable PWA share target needs a manifest + service worker, which
-  isn't included here — happy to add that if you want it.
+- Articles are stored in **IndexedDB**, per-browser (existing
+  localStorage items migrate automatically on first load). There's no
+  backend database yet, so saved items won't sync across devices —
+  that's the next big architecture decision (Phase 2).
+- Article HTML is sanitized client-side with DOMPurify before rendering.
+- `api/extract.js` refuses non-http(s) URLs and private/localhost
+  addresses (basic SSRF guard).
+
+## History
+
+Originally a claude.ai artifact that was productionized (API key moved
+server-side, truncated code rebuilt, sessionStorage → localStorage).
+Phase 1 (2026-07-08) added article extraction, the real reader, PWA
+install/share-target/offline, IndexedDB storage, and fixed the Vite
+`base` path that would have broken asset URLs on Vercel.

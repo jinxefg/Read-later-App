@@ -23,7 +23,7 @@ export default async function handler(req, res) {
   }
 
   const prompt =
-    `You are processing a saved article/clip for a read-later app.\n\nContent:\n"""\n${content.slice(0, 3000)}\n"""\nSource: ${source || "unknown"}\n\nReturn ONLY valid JSON, no markdown:\n{"title":"concise title max 80 chars","category":"Tech|Science|Business|Politics|Culture|Health|Other","summary":"2-3 sentence summary of key points"}`;
+    `You are processing a saved article/clip for a read-later app.\n\nContent:\n"""\n${content.slice(0, 8000)}\n"""\nSource: ${source || "unknown"}\n\nReturn ONLY valid JSON, no markdown:\n{"title":"concise title max 80 chars","category":"Tech|Science|Business|Politics|Culture|Health|Other","summary":"2-3 sentence summary of key points"}`;
 
   try {
     const anthropicRes = await fetch("https://api.anthropic.com/v1/messages", {
