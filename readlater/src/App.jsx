@@ -88,7 +88,17 @@ function readTime(text) {
 // https:// so bookmarks work as tap targets.
 function normalizeUrl(url) {
   const u = url.trim();
-  return /^https?:\/\//i.test(u) ? u : u ? `https://${u}` : "";
+  if (!u) return "";
+
+  const candidate = /^https?:\/\//i.test(u) ? u : `https://${u}`;
+  try {
+    const parsed = new URL(candidate);
+    const protocol = parsed.protocol.toLowerCase();
+    if (protocol !== "http:" && protocol !== "https:") return "";
+    return parsed.toString();
+  } catch {
+    return "";
+  }
 }
 
 // Stable tile color for a bookmark, derived from its domain.
