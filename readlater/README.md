@@ -58,11 +58,16 @@ npm install -g vercel   # one-time
 vercel dev
 ```
 
-Create a `.env` file first with your real key:
+If you want the AI features (auto title / category / summary), create a
+`.env` file with a real key — this is optional:
 
 ```
 ANTHROPIC_API_KEY=sk-ant-...
 ```
+
+Without a key everything still works: articles are extracted and saved
+with their real title; the app just skips the AI category + summary
+(items land in "Other" with no summary).
 
 (If you just run `npm run dev` with plain Vite, the page loads but
 saving will fail, since `/api/*` isn't served — `vercel dev` is what
@@ -74,8 +79,10 @@ production builds, so it never fights hot reload.)
 1. Import the repo at https://vercel.com/new.
 2. **Set the Root Directory to `readlater/`** (this app lives in a
    subfolder of the repo). Framework preset: Vite (auto-detected).
-3. In **Project Settings → Environment Variables**, add:
+3. *(Optional)* In **Project Settings → Environment Variables**, add:
    - `ANTHROPIC_API_KEY` = your key from https://console.anthropic.com
+   - Skipping this disables only the AI title/category/summary step —
+     saving and reading work fine without it.
 4. Deploy. `api/extract.js` and `api/process.js` are picked up
    automatically as serverless functions.
 
