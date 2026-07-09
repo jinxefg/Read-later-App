@@ -40,17 +40,30 @@ function readTime(text) {
 
 // Calls our own serverless function (api/process.js) instead of the
 // Anthropic API directly — keeps the API key server-side and avoids CORS.
+// Returns null on failure — the AI step is enrichment, not a requirement,
+// so it must never block a save (mirrors extractArticle below).
 async function processWithAI(content, source) {
-  const res = await fetch("/api/process", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content: content.slice(0, 8000), source: source || "unknown" }),
-  });
-  if (!res.ok) {
-    const errBody = await res.json().catch(() => ({}));
-    throw new Error(errBody.error || `Request failed (${res.status})`);
+  try {
+    const res = await fetch("/api/process", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: content.slice(0, 8000), source: source || "unknown" }),
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
   }
-  return res.json();
+}
+
+// What we save when the AI step is unavailable (no server key, network
+// hiccup, Anthropic outage): a title derived from the content itself.
+function localMeta(content) {
+  const line = content.trim().split("\n").map((l) => l.trim()).find(Boolean) || "";
+  const title = /^https?:\/\/\S+$/i.test(line)
+    ? getDomain(line)
+    : line.replace(/\s+/g, " ").slice(0, 80);
+  return { title: title || "Untitled", category: "Other", summary: "" };
 }
 
 // Fetches + extracts the readable article server-side (api/extract.js).
@@ -124,7 +137,7 @@ function AddModal({ onClose, onSave, prefillUrl = "" }) {
       // we still save the link, just without full text.
       const article = tab === "url" ? await extractArticle(url.trim()) : null;
       const aiInput = article ? article.textContent : content;
-      const meta = await processWithAI(aiInput, src);
+      const meta = (await processWithAI(aiInput, src)) || localMeta(aiInput);
 
       onSave({
         id: (Date.now() + Math.random()).toString(36),

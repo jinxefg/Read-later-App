@@ -1,10 +1,33 @@
 // Vercel serverless function (Node.js runtime).
 // Keeps the Anthropic API key server-side — the browser never sees it.
-// Requires the ANTHROPIC_API_KEY environment variable to be set in your
-// Vercel project (Settings → Environment Variables) or in a local .env file
-// when using `vercel dev`.
+// The ANTHROPIC_API_KEY environment variable (Vercel Settings → Environment
+// Variables, or a local .env with `vercel dev`) is OPTIONAL: without it —
+// or if the AI call fails for any reason — enrichment is skipped and a plain
+// fallback (derived title, "Other", no summary) is returned, so saves always
+// work. Check the Vercel function logs if AI results stop appearing.
 
 const VALID_CATEGORIES = ["Tech", "Science", "Business", "Politics", "Culture", "Health", "Other"];
+
+// Best-effort title when no AI is available: hostname for a bare URL,
+// otherwise the first non-empty line of the content.
+function fallbackTitle(content) {
+  const line = content.trim().split("\n").map((l) => l.trim()).find(Boolean) || "";
+  if (/^https?:\/\/\S+$/i.test(line)) {
+    try { return new URL(line).hostname.replace(/^www\./, ""); } catch { /* fall through */ }
+  }
+  return line.replace(/\s+/g, " ").slice(0, 80) || "Untitled";
+}
+
+// A save must never fail because AI enrichment did — the frontend keeps the
+// extracted article title/excerpt when this plain response comes back.
+function fallbackResponse(res, content) {
+  return res.status(200).json({
+    title: fallbackTitle(content),
+    category: "Other",
+    summary: "",
+    ai: false,
+  });
+}
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -12,14 +35,15 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: "Method not allowed" });
   }
 
-  const apiKey = process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) {
-    return res.status(500).json({ error: "Server is missing ANTHROPIC_API_KEY" });
-  }
-
   const { content, source } = req.body || {};
   if (!content || typeof content !== "string" || !content.trim()) {
     return res.status(400).json({ error: "Missing content" });
+  }
+
+  const apiKey = process.env.ANTHROPIC_API_KEY;
+  if (!apiKey) {
+    // No key configured — degrade cleanly instead of failing the save.
+    return fallbackResponse(res, content);
   }
 
   const prompt =
@@ -41,9 +65,11 @@ export default async function handler(req, res) {
     });
 
     if (!anthropicRes.ok) {
+      // Key present but the call failed (bad key, no billing, outage) —
+      // log it for debugging, but never fail the save over enrichment.
       const errText = await anthropicRes.text().catch(() => "");
       console.error("Anthropic API error:", anthropicRes.status, errText);
-      return res.status(502).json({ error: "AI service request failed" });
+      return fallbackResponse(res, content);
     }
 
     const data = await anthropicRes.json();
@@ -55,7 +81,7 @@ export default async function handler(req, res) {
       meta = JSON.parse(cleaned);
     } catch {
       console.error("Failed to parse model output as JSON:", cleaned);
-      return res.status(502).json({ error: "AI returned an unexpected format" });
+      return fallbackResponse(res, content);
     }
 
     const title = typeof meta.title === "string" && meta.title.trim()
@@ -64,9 +90,9 @@ export default async function handler(req, res) {
     const category = VALID_CATEGORIES.includes(meta.category) ? meta.category : "Other";
     const summary = typeof meta.summary === "string" ? meta.summary : "";
 
-    return res.status(200).json({ title, category, summary });
+    return res.status(200).json({ title, category, summary, ai: true });
   } catch (err) {
     console.error("processWithAI error:", err);
-    return res.status(500).json({ error: "Unexpected server error" });
+    return fallbackResponse(res, content);
   }
 }
