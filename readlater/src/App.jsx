@@ -3,7 +3,7 @@ import DOMPurify from "dompurify";
 import {
   loadItems, saveItems, loadCategories, saveCategories,
   loadQuotes, saveQuotes, loadSites, saveSites, loadLinks, saveLinks,
-  loadSiteTags, saveSiteTags,
+  loadSiteCats, saveSiteCats, loadLegacySiteTags,
 } from "./storage";
 
 // Warm dark theme: espresso darks, cream text, terracotta accent, earthy
@@ -57,13 +57,14 @@ const WARM_COLOR_MAP = {
   "#4AC7A0": "#9FB3A3",           "#8BC5AF": "#9FB3A3",
   "#E0C04A": "#D6C48F",           "#D5C285": "#D6C48F",
 };
-// Website tags: same {name, color} shape as categories, but multi-select —
-// a site can be interesting AND weird. Fully editable; no fixed fallback,
-// untagged is a fine state.
-const DEFAULT_SITE_TAGS = [
+// Website categories: single-pick, exactly like article categories — every
+// site has one, "Other" is the fixed fallback. Allysa's own set as defaults.
+const OTHER_COLOR = "#9A9186";
+const DEFAULT_SITE_CATS = [
   { name: "Interesting", color: "#D08B6E" }, { name: "Useful", color: "#9CBB98" },
   { name: "Fun", color: "#D6B37C" }, { name: "Weird", color: "#D3A5A5" },
-  { name: "Useless", color: "#9A9186" },
+  { name: "Useless", color: "#8FA9B8" },
+  { name: FALLBACK_CAT, color: OTHER_COLOR },
 ];
 
 function warmCats(cats) {
@@ -175,7 +176,6 @@ const ICONS = {
   archive: ["M21 8v11a2 2 0 01-2 2H5a2 2 0 01-2-2V8", "M1 3h22v5H1z", "M10 12h4"],
   restore: ["M21 8v11a2 2 0 01-2 2H5a2 2 0 01-2-2V8", "M1 3h22v5H1z", "M12 18v-6", "M9 15l3 3 3-3"],
   globe: ["M12 2a10 10 0 100 20 10 10 0 000-20z", "M2 12h20", "M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"],
-  tag: ["M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82z", "M7 7l.01.01"],
 };
 
 // ── Spinner ───────────────────────────────────────────────────────────────────
@@ -217,40 +217,10 @@ function CategoryPicker({ cats, value, onPick, onManage }) {
   );
 }
 
-// ── Tag picker ───────────────────────────────────────────────────────────────
-// CategoryPicker's multi-select cousin: `value` is an array of tag names and
-// tapping a pill toggles it. Shared by the website sheet and site cards.
-function TagPicker({ tags, value, onToggle, onManage }) {
-  return (
-    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-      {tags.map(({ name, color }) => {
-        const active = value.includes(name);
-        return (
-          <button key={name} onClick={() => onToggle(name)} style={{
-            background: active ? color + "26" : P.pill,
-            border: `1px solid ${active ? color : P.border}`,
-            color: active ? color : P.mutedLight,
-            borderRadius: 20, padding: "6px 13px", fontSize: 12, fontWeight: 600,
-            cursor: "pointer", whiteSpace: "nowrap", letterSpacing: "-0.1px",
-          }}>{name}</button>
-        );
-      })}
-      {onManage && (
-        <button onClick={onManage} title="Edit tags" style={{
-          background: "transparent", border: `1px dashed ${P.border}`,
-          color: P.muted, borderRadius: 20, padding: "6px 13px",
-          fontSize: 12, fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap",
-        }}>Edit ✎</button>
-      )}
-    </div>
-  );
-}
-
 // ── Category manager ─────────────────────────────────────────────────────────
 // Rename or delete existing categories, add new ones. "Other" is the fallback
 // bucket and stays fixed; deleting a category moves its items there. Also
-// doubles as the website-tag manager — same rows, different labels, no fixed
-// entry (deleting a tag just unfastens it from sites).
+// doubles as the website-category manager — same rows, different labels.
 function CategoryManager({
   cats, counts, onAdd, onRename, onDelete, onClose,
   title = "Categories", noun = "category", fixedName = FALLBACK_CAT,
@@ -637,18 +607,15 @@ function ArchiveOptions({ onPick }) {
 // No categories, no extraction — but if the name is left blank on a new save,
 // the extract endpoint fills in the page's real title (fallback: the domain).
 // Pass `item` to edit in place (keeps id + savedAt; no fetch on edit).
-// Pass `tags` (websites) to add a multi-select tag row.
-function BookmarkModal({ kind, item, onClose, onSave, tags, onManageTags }) {
+// Pass `cats` (websites) to add a single-pick category row, article-style.
+function BookmarkModal({ kind, item, onClose, onSave, cats, onManage }) {
   const noun = kind === "site" ? "website" : "link";
   const [url, setUrl] = useState(item ? item.url : "");
   const [title, setTitle] = useState(item ? item.title : "");
   const [note, setNote] = useState(item ? item.note || "" : "");
-  const [picked, setPicked] = useState(item ? item.tags || [] : []);
+  const [category, setCategory] = useState(item ? item.category || FALLBACK_CAT : FALLBACK_CAT);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
-
-  const toggleTag = (t) =>
-    setPicked((p) => p.includes(t) ? p.filter((x) => x !== t) : [...p, t]);
 
   const save = async () => {
     const u = normalizeUrl(url);
@@ -668,9 +635,9 @@ function BookmarkModal({ kind, item, onClose, onSave, tags, onManageTags }) {
       url: u,
       title: name || getDomain(u),
       note: note.trim(),
-      // A picked tag may have been renamed/deleted via the manager while
-      // this sheet was open — keep only tags that still exist.
-      ...(tags ? { tags: picked.filter((t) => tags.some((x) => x.name === t)) } : {}),
+      // The picked category may have been renamed/deleted via the manager
+      // while this sheet was open — fall back rather than save a ghost.
+      ...(cats ? { category: cats.some((c) => c.name === category) ? category : FALLBACK_CAT } : {}),
     });
     setLoading(false);
   };
@@ -705,13 +672,13 @@ function BookmarkModal({ kind, item, onClose, onSave, tags, onManageTags }) {
         <input value={note} onChange={e => setNote(e.target.value)}
           placeholder="Note (optional)" style={{ ...inp, marginTop: 8, resize: undefined }} />
 
-        {tags && (
+        {cats && (
           <>
             <p style={{
               color: P.muted, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em",
               textTransform: "uppercase", margin: "16px 0 8px",
-            }}>Tags</p>
-            <TagPicker tags={tags} value={picked} onToggle={toggleTag} onManage={onManageTags} />
+            }}>Category</p>
+            <CategoryPicker cats={cats} value={category} onPick={setCategory} onManage={onManage} />
           </>
         )}
 
@@ -733,16 +700,15 @@ function BookmarkModal({ kind, item, onClose, onSave, tags, onManageTags }) {
 
 // ── Bookmark card (websites + links) ─────────────────────────────────────────
 // The whole card is a link — tapping it opens the site. Edit/copy/delete are
-// explicit buttons that don't navigate. Pass `tags` (websites) to show the
-// item's tag pills and a quick-tag button that toggles tags in place.
-function BookmarkCard({ item, onEdit, onDelete, tags, onToggleTag }) {
+// explicit buttons that don't navigate. Pass `cats` (websites) to show the
+// item's category pill — tappable, recategorize straight from the card,
+// exactly like article cards.
+function BookmarkCard({ item, onEdit, onDelete, cats, onSetCategory }) {
   const [copied, setCopied] = useState(false);
-  const [tagging, setTagging] = useState(false);
+  const [picking, setPicking] = useState(false);
   const color = domainColor(item.url);
   const domain = getDomain(item.url);
-  const itemTags = item.tags || [];
-  // Only tags that still exist get pills — a deleted tag shouldn't linger.
-  const shownTags = tags ? tags.filter((t) => itemTags.includes(t.name)) : [];
+  const cc = cats ? catColor(cats, item.category) : null;
 
   const act = (fn) => (e) => { e.preventDefault(); e.stopPropagation(); fn(); };
   const copy = async () => {
@@ -768,6 +734,27 @@ function BookmarkCard({ item, onEdit, onDelete, tags, onToggleTag }) {
         {(item.title || domain).trim().charAt(0)}
       </span>
       <span style={{ flex: 1, minWidth: 0 }}>
+        {cats && (
+          <span style={{ display: "flex", marginBottom: 5 }}>
+            <button title="Change category" onClick={act(() => setPicking(v => !v))}
+              style={{
+                background: cc + "1A", color: cc, borderRadius: 4, padding: "2px 7px",
+                fontSize: 10, fontWeight: 700, letterSpacing: "0.07em", textTransform: "uppercase",
+                whiteSpace: "nowrap", border: `1px solid ${picking ? cc : "transparent"}`,
+                cursor: "pointer", display: "flex", alignItems: "center", gap: 3,
+              }}>
+              {item.category}
+              <span style={{ fontSize: 8, opacity: 0.7 }}>{picking ? "▲" : "▼"}</span>
+            </button>
+          </span>
+        )}
+        {picking && cats && (
+          <span onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}
+            style={{ display: "block", margin: "2px 0 8px" }}>
+            <CategoryPicker cats={cats} value={item.category}
+              onPick={(c) => { onSetCategory(c); setPicking(false); }} />
+          </span>
+        )}
         <span style={{
           display: "block", color: P.text, fontWeight: 700, fontSize: 15,
           lineHeight: 1.3, letterSpacing: "-0.2px", overflow: "hidden",
@@ -782,31 +769,8 @@ function BookmarkCard({ item, onEdit, onDelete, tags, onToggleTag }) {
             {item.note}
           </span>
         )}
-        {shownTags.length > 0 && (
-          <span style={{ display: "flex", gap: 5, flexWrap: "wrap", marginTop: 7 }}>
-            {shownTags.map(({ name, color: tc }) => (
-              <span key={name} style={{
-                background: tc + "1A", color: tc, borderRadius: 4, padding: "2px 7px",
-                fontSize: 10, fontWeight: 700, letterSpacing: "0.07em",
-                textTransform: "uppercase", whiteSpace: "nowrap",
-              }}>{name}</span>
-            ))}
-          </span>
-        )}
-        {tagging && tags && (
-          <span onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}
-            style={{ display: "block", marginTop: 9 }}>
-            <TagPicker tags={tags} value={itemTags} onToggle={onToggleTag} />
-          </span>
-        )}
       </span>
       <span style={{ display: "flex", gap: 2, flexShrink: 0, marginTop: 4 }}>
-        {tags && (
-          <button onClick={act(() => setTagging(v => !v))} title="Tag" aria-label="Tag"
-            style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
-            <Ico d={ICONS.tag} color={tagging ? P.accent : P.mutedLight} size={15} />
-          </button>
-        )}
         <button onClick={act(copy)} title="Copy URL" aria-label="Copy URL"
           style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
           {copied
@@ -1093,17 +1057,17 @@ export default function App() {
   const [sites, setSites] = useState([]);
   const [links, setLinks] = useState([]);
   const [cats, setCats] = useState(DEFAULT_CATEGORIES);
-  const [siteTags, setSiteTags] = useState(DEFAULT_SITE_TAGS);
+  const [siteCats, setSiteCats] = useState(DEFAULT_SITE_CATS);
   const [loaded, setLoaded] = useState(false);
   const [view, setView] = useState("articles"); // "articles" | "quotes" | "sites" | "links"
   const [cat, setCat] = useState("All");
-  const [siteTag, setSiteTag] = useState("All"); // "All" | tag name | "Untagged"
+  const [siteCat, setSiteCat] = useState("All"); // websites filter: "All" | category name
   const [showAdd, setShowAdd] = useState(false);
   const [prefillUrl, setPrefillUrl] = useState("");
   const [reading, setReading] = useState(null);
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [managingCats, setManagingCats] = useState(false);
-  const [managingTags, setManagingTags] = useState(false);
+  const [managingSiteCats, setManagingSiteCats] = useState(false);
   const [editingQuote, setEditingQuote] = useState(null); // quote being edited, or null
   const [editingSite, setEditingSite] = useState(null);
   const [editingLink, setEditingLink] = useState(null);
@@ -1114,14 +1078,32 @@ export default function App() {
   // through localStorage's ~5MB cap fast. Load once, then persist on change,
   // but never before the initial load has finished (it would wipe the store).
   useEffect(() => {
-    Promise.all([loadItems(), loadCategories(), loadQuotes(), loadSites(), loadLinks(), loadSiteTags()])
-      .then(([storedItems, storedCats, storedQuotes, storedSites, storedLinks, storedTags]) => {
+    Promise.all([loadItems(), loadCategories(), loadQuotes(), loadSites(), loadLinks(), loadSiteCats(), loadLegacySiteTags()])
+      .then(([storedItems, storedCats, storedQuotes, storedSites, storedLinks, storedSiteCats, legacyTags]) => {
         setItems(storedItems);
         if (storedCats) setCats(warmCats(storedCats));
         setQuotes(storedQuotes);
-        setSites(storedSites);
         setLinks(storedLinks);
-        if (storedTags) setSiteTags(storedTags);
+        // Website categories: the new store wins; else the legacy tag set
+        // (keeps any renames/additions she made) becomes the category set.
+        // Either way "Other" must exist — it's the fallback bucket.
+        let sc = storedSiteCats || legacyTags;
+        if (sc) {
+          sc = warmCats(sc);
+          if (!sc.some((c) => c.name === FALLBACK_CAT)) sc = [...sc, { name: FALLBACK_CAT, color: OTHER_COLOR }];
+          setSiteCats(sc);
+        } else {
+          sc = DEFAULT_SITE_CATS;
+        }
+        // Sites migrate from multi-tag to single category: an existing
+        // category wins, else the first still-existing legacy tag, else Other.
+        const known = new Set(sc.map((c) => c.name));
+        setSites(storedSites.map(({ tags, ...s }) => ({
+          ...s,
+          category: s.category && known.has(s.category)
+            ? s.category
+            : (tags || []).find((t) => known.has(t)) || FALLBACK_CAT,
+        })));
         setLoaded(true);
       });
   }, []);
@@ -1147,8 +1129,8 @@ export default function App() {
   }, [links, loaded]);
 
   useEffect(() => {
-    if (loaded) saveSiteTags(siteTags);
-  }, [siteTags, loaded]);
+    if (loaded) saveSiteCats(siteCats);
+  }, [siteCats, loaded]);
 
   // Check URL params for share target (when installed as PWA)
   useEffect(() => {
@@ -1178,12 +1160,8 @@ export default function App() {
   const saveSite = (s) => { setSites(p => [s, ...p]); setShowAdd(false); };
   const updateSite = (s) => { setSites(p => p.map(x => x.id === s.id ? s : x)); setEditingSite(null); };
   const delSite = (id) => { setSites(p => p.filter(s => s.id !== id)); };
-  const toggleSiteTag = (id, name) => {
-    setSites(p => p.map(s => {
-      if (s.id !== id) return s;
-      const cur = s.tags || [];
-      return { ...s, tags: cur.includes(name) ? cur.filter(t => t !== name) : [...cur, name] };
-    }));
+  const setSiteCategory = (id, category) => {
+    setSites(p => p.map(s => s.id === id ? { ...s, category } : s));
   };
   const saveLink = (l) => { setLinks(p => [l, ...p]); setShowAdd(false); };
   const updateLink = (l) => { setLinks(p => p.map(x => x.id === l.id ? l : x)); setEditingLink(null); };
@@ -1222,22 +1200,24 @@ export default function App() {
     if (cat === name) setCat("All");
   };
 
-  // Website tags mirror the category handlers: rename follows through to
-  // tagged sites, delete just unfastens the tag (no fallback bucket).
-  const addSiteTag = (name) => {
-    setSiteTags(p => [...p, { name, color: nextCatColor(p) }]);
+  // Website categories mirror the article handlers exactly: rename follows
+  // through to sites, delete moves them to Other, Other stays last.
+  const addSiteCat = (name) => {
+    setSiteCats(p => {
+      const rest = p.filter(c => c.name !== FALLBACK_CAT);
+      const other = p.find(c => c.name === FALLBACK_CAT);
+      return [...rest, { name, color: nextCatColor(p) }, ...(other ? [other] : [])];
+    });
   };
-  const renameSiteTag = (from, to) => {
-    setSiteTags(p => p.map(t => t.name === from ? { ...t, name: to } : t));
-    setSites(p => p.map(s => (s.tags || []).includes(from)
-      ? { ...s, tags: s.tags.map(t => t === from ? to : t) } : s));
-    if (siteTag === from) setSiteTag(to);
+  const renameSiteCat = (from, to) => {
+    setSiteCats(p => p.map(c => c.name === from ? { ...c, name: to } : c));
+    setSites(p => p.map(s => s.category === from ? { ...s, category: to } : s));
+    if (siteCat === from) setSiteCat(to);
   };
-  const deleteSiteTag = (name) => {
-    setSiteTags(p => p.filter(t => t.name !== name));
-    setSites(p => p.map(s => (s.tags || []).includes(name)
-      ? { ...s, tags: s.tags.filter(t => t !== name) } : s));
-    if (siteTag === name) setSiteTag("All");
+  const deleteSiteCat = (name) => {
+    setSiteCats(p => p.filter(c => c.name !== name));
+    setSites(p => p.map(s => s.category === name ? { ...s, category: FALLBACK_CAT } : s));
+    if (siteCat === name) setSiteCat("All");
   };
 
   // Archived items leave the main list entirely — that's the point of the
@@ -1263,23 +1243,11 @@ export default function App() {
   const unread = active.filter(i => !i.read).length;
   const readingItem = reading ? items.find(i => i.id === reading) : null;
 
-  // Website tag filter: counts per tag, plus an Untagged bucket. The filter
-  // bar only appears once at least one site actually carries a tag.
-  const tagCounts = {};
-  let untaggedSites = 0;
-  for (const s of sites) {
-    const st = s.tags || [];
-    if (st.length === 0) untaggedSites++;
-    for (const t of st) tagCounts[t] = (tagCounts[t] || 0) + 1;
-  }
-  // Keep the bar up while a filter is active even if the last tag was just
-  // removed — otherwise there'd be no way to get back to "All".
-  const showTagBar = sites.length - untaggedSites > 0 || siteTag !== "All";
-  const shownSites = sites.filter(s => {
-    if (siteTag === "All") return true;
-    const st = s.tags || [];
-    return siteTag === "Untagged" ? st.length === 0 : st.includes(siteTag);
-  });
+  // Website category filter: counts per category, article-style. The bar is
+  // always visible on the Websites tab — every site has a category.
+  const siteCatCounts = {};
+  for (const s of sites) siteCatCounts[s.category] = (siteCatCounts[s.category] || 0) + 1;
+  const shownSites = sites.filter(s => siteCat === "All" || s.category === siteCat);
 
   return (
     <div style={{ background: P.bg, minHeight: "100vh", fontFamily: "system-ui, -apple-system, sans-serif", color: P.text }}>
@@ -1366,7 +1334,7 @@ export default function App() {
         {/* View switcher: articles / quotes / websites / links */}
         <div style={{
           display: "flex", gap: 5,
-          marginBottom: view === "articles" || (view === "sites" && showTagBar) ? 10 : 0,
+          marginBottom: view === "articles" || view === "sites" ? 10 : 0,
           overflowX: "auto", scrollbarWidth: "none",
         }}>
           {[["articles", "Articles"], ["quotes", "Quotes"], ["sites", "Websites"], ["links", "Links"]].map(([key, label]) => {
@@ -1423,20 +1391,17 @@ export default function App() {
           </div>
         )}
 
-        {/* Websites tab: tag filter pills (once anything is tagged) */}
-        {view === "sites" && showTagBar && (
+        {/* Websites tab: category pills, exactly like the articles bar */}
+        {view === "sites" && (
           <div style={{ display: "flex", gap: 5, overflowX: "auto", scrollbarWidth: "none", paddingBottom: 2 }}>
-            {[
-              ["All", sites.length],
-              ...siteTags.map(t => [t.name, tagCounts[t.name] || 0]),
-              ...(untaggedSites > 0 || siteTag === "Untagged" ? [["Untagged", untaggedSites]] : []),
-            ].map(([key, n]) => {
-              const isOn = siteTag === key;
-              // Zero-count tags stay hidden — unless they're the active
-              // filter, which would otherwise look stuck with no pill lit.
-              if (key !== "All" && key !== "Untagged" && n === 0 && !isOn) return null;
+            {["All", ...siteCats.map(c => c.name)].map(c => {
+              const n = c === "All" ? sites.length : (siteCatCounts[c] || 0);
+              const isOn = siteCat === c;
+              // Zero-count categories stay hidden — unless active, which
+              // would otherwise look stuck with no pill lit.
+              if (c !== "All" && n === 0 && !isOn) return null;
               return (
-                <button key={key} onClick={() => setSiteTag(key)} style={{
+                <button key={c} onClick={() => setSiteCat(c)} style={{
                   background: isOn ? P.accent : P.pill,
                   color: isOn ? P.bg : P.mutedLight,
                   border: `1px solid ${isOn ? "transparent" : P.border}`,
@@ -1444,7 +1409,7 @@ export default function App() {
                   cursor: "pointer", whiteSpace: "nowrap", flexShrink: 0,
                   letterSpacing: "-0.1px",
                 }}>
-                  {key}{key !== "All" && n > 0 ? ` ${n}` : ""}
+                  {c}{c !== "All" && n > 0 ? ` ${n}` : ""}
                 </button>
               );
             })}
@@ -1464,12 +1429,12 @@ export default function App() {
                 )))
           : view === "sites"
           ? (shownSites.length === 0
-              ? <Empty view="sites" filtered={siteTag !== "All"} />
+              ? <Empty view="sites" filtered={siteCat !== "All"} />
               : shownSites.map(s => (
-                  <BookmarkCard key={s.id} item={s} tags={siteTags}
+                  <BookmarkCard key={s.id} item={s} cats={siteCats}
                     onEdit={() => setEditingSite(s)}
                     onDelete={() => delSite(s.id)}
-                    onToggleTag={(t) => toggleSiteTag(s.id, t)} />
+                    onSetCategory={(c) => setSiteCategory(s.id, c)} />
                 )))
           : view === "links"
           ? (links.length === 0
@@ -1510,7 +1475,7 @@ export default function App() {
         ? <QuoteModal onClose={() => setShowAdd(false)} onSave={saveQuote} />
         : view === "sites"
         ? <BookmarkModal kind="site" onClose={() => setShowAdd(false)} onSave={saveSite}
-            tags={siteTags} onManageTags={() => setManagingTags(true)} />
+            cats={siteCats} onManage={() => setManagingSiteCats(true)} />
         : view === "links"
         ? <BookmarkModal kind="link" onClose={() => setShowAdd(false)} onSave={saveLink} />
         : <AddModal cats={cats} prefillUrl={prefillUrl}
@@ -1526,7 +1491,7 @@ export default function App() {
       {editingSite && (
         <BookmarkModal kind="site" item={editingSite}
           onClose={() => setEditingSite(null)} onSave={updateSite}
-          tags={siteTags} onManageTags={() => setManagingTags(true)} />
+          cats={siteCats} onManage={() => setManagingSiteCats(true)} />
       )}
 
       {editingLink && (
@@ -1540,14 +1505,13 @@ export default function App() {
           onClose={() => setManagingCats(false)} />
       )}
 
-      {managingTags && (
-        <CategoryManager cats={siteTags} counts={tagCounts}
-          title="Website tags" noun="tag" fixedName={null}
-          reserved={["all", "untagged"]} countNoun="tagged"
-          deleteHint={(n) => `Delete (removed from ${n} ${n === 1 ? "website" : "websites"})`}
-          footer="Deleting a tag removes it from your websites. Renaming updates them."
-          onAdd={addSiteTag} onRename={renameSiteTag} onDelete={deleteSiteTag}
-          onClose={() => setManagingTags(false)} />
+      {managingSiteCats && (
+        <CategoryManager cats={siteCats} counts={siteCatCounts}
+          title="Website categories"
+          deleteHint={(n) => `Delete (${n} ${n === 1 ? "website moves" : "websites move"} to ${FALLBACK_CAT})`}
+          footer={`Deleting a category moves its websites to ${FALLBACK_CAT}. Renaming updates them.`}
+          onAdd={addSiteCat} onRename={renameSiteCat} onDelete={deleteSiteCat}
+          onClose={() => setManagingSiteCats(false)} />
       )}
     </div>
   );
