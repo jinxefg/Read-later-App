@@ -1,10 +1,12 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import DOMPurify from "dompurify";
 import {
   loadItems, saveItems, loadCategories, saveCategories,
   loadQuotes, saveQuotes, loadSites, saveSites, loadLinks, saveLinks,
-  loadSiteCats, saveSiteCats, loadLegacySiteTags,
+  loadSiteCats, saveSiteCats, loadLegacySiteTags, loadKV, saveKV,
 } from "./storage";
+import { supabase, syncConfigured } from "./supabase";
+import { createSyncEngine } from "./sync";
 
 // Warm dark theme: espresso darks, cream text, terracotta accent, earthy
 // category colors (sage/amber/clay) — cozy paper-and-ink, no purple.
@@ -176,6 +178,7 @@ const ICONS = {
   archive: ["M21 8v11a2 2 0 01-2 2H5a2 2 0 01-2-2V8", "M1 3h22v5H1z", "M10 12h4"],
   restore: ["M21 8v11a2 2 0 01-2 2H5a2 2 0 01-2-2V8", "M1 3h22v5H1z", "M12 18v-6", "M9 15l3 3 3-3"],
   globe: ["M12 2a10 10 0 100 20 10 10 0 000-20z", "M2 12h20", "M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"],
+  user: ["M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2", "M12 3a4 4 0 100 8 4 4 0 000-8z"],
 };
 
 // ── Spinner ───────────────────────────────────────────────────────────────────
@@ -1050,6 +1053,171 @@ function Empty({ view, filtered, archive }) {
   );
 }
 
+// ── Auth screen ──────────────────────────────────────────────────────────────
+// Magic-link login: type an email, get a link + a 6-digit code. Clicking the
+// link signs in via the URL hash; typing the code works even when the link's
+// redirect is blocked (e.g. Vercel deployment protection eats the hash) — so
+// neither Supabase URL config nor hosting quirks can lock her out.
+function AuthScreen({ onSkip }) {
+  const [email, setEmail] = useState("");
+  const [stage, setStage] = useState("email"); // "email" | "code"
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [sentAgain, setSentAgain] = useState(false);
+
+  const send = async (again) => {
+    const em = email.trim();
+    if (!/^\S+@\S+\.\S+$/.test(em)) { setErr("That doesn't look like an email address."); return; }
+    setBusy(true); setErr("");
+    const { error } = await supabase.auth.signInWithOtp({
+      email: em,
+      options: { emailRedirectTo: window.location.origin },
+    });
+    setBusy(false);
+    if (error) { setErr(error.message); return; }
+    setStage("code");
+    setSentAgain(!!again);
+  };
+
+  const verify = async () => {
+    const token = code.trim();
+    if (!token) { setErr("Type the code from the email."); return; }
+    setBusy(true); setErr("");
+    const { error } = await supabase.auth.verifyOtp({ email: email.trim(), token, type: "email" });
+    setBusy(false);
+    // Success flips the app over via onAuthStateChange — nothing to do here.
+    if (error) setErr(/expired|invalid/i.test(error.message) ? "That code didn't work — check it or resend." : error.message);
+  };
+
+  const inp = {
+    width: "100%", background: P.surface, border: `1px solid ${P.border}`,
+    borderRadius: 10, padding: "13px 14px", color: P.text, fontSize: 16,
+    boxSizing: "border-box", fontFamily: "inherit",
+  };
+  const btn = (disabled) => ({
+    marginTop: 10, width: "100%", padding: "14px 0", borderRadius: 13, border: "none",
+    background: disabled ? P.border : P.accent, color: disabled ? P.text : P.bg,
+    fontWeight: 700, fontSize: 15, cursor: disabled ? "default" : "pointer",
+    display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
+    letterSpacing: "-0.2px",
+  });
+  const linkBtn = {
+    background: "none", border: "none", color: P.mutedLight, fontSize: 13,
+    cursor: "pointer", padding: 6, textDecoration: "underline",
+    textDecorationColor: P.border, fontFamily: "inherit",
+  };
+
+  return (
+    <div style={{
+      background: P.bg, minHeight: "100vh", color: P.text,
+      fontFamily: "system-ui, -apple-system, sans-serif",
+      display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
+      padding: "24px 20px",
+    }}>
+      <style>{`*{box-sizing:border-box}textarea,input{outline:none}input::placeholder{color:${P.muted}}@keyframes spin{to{transform:rotate(360deg)}}`}</style>
+      <div style={{ width: "100%", maxWidth: 380 }}>
+        <h1 style={{ margin: "0 0 6px", fontSize: 26, fontWeight: 800, letterSpacing: "-0.5px" }}>Read Later</h1>
+        <p style={{ color: P.muted, fontSize: 14, lineHeight: 1.6, margin: "0 0 26px" }}>
+          {stage === "email"
+            ? "Sign in with your email and your saves follow you across devices — no password to remember."
+            : <>Check <span style={{ color: P.mutedLight }}>{email.trim()}</span>{sentAgain ? " again" : ""} — tap the login link, or type the 6-digit code from the email here.</>}
+        </p>
+
+        {stage === "email" ? (
+          <>
+            <input type="email" autoComplete="email" inputMode="email" value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && send()}
+              placeholder="you@example.com" style={inp} />
+            <button onClick={() => send()} disabled={busy} style={btn(busy)}>
+              {busy ? <><Spin /> Sending…</> : "Email me a login link"}
+            </button>
+          </>
+        ) : (
+          <>
+            <input inputMode="numeric" autoComplete="one-time-code" value={code}
+              onChange={(e) => setCode(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && verify()}
+              placeholder="6-digit code" style={{ ...inp, letterSpacing: "0.15em" }} />
+            <button onClick={verify} disabled={busy} style={btn(busy)}>
+              {busy ? <><Spin /> Checking…</> : "Sign in"}
+            </button>
+            <div style={{ display: "flex", justifyContent: "center", gap: 14, marginTop: 12 }}>
+              <button onClick={() => send(true)} disabled={busy} style={linkBtn}>Resend email</button>
+              <button onClick={() => { setStage("email"); setCode(""); setErr(""); }} style={linkBtn}>Different email</button>
+            </div>
+          </>
+        )}
+
+        {err && <p style={{ color: P.danger, fontSize: 13, margin: "12px 0 0", lineHeight: 1.5 }}>{err}</p>}
+
+        <div style={{ textAlign: "center", marginTop: 34 }}>
+          <button onClick={onSkip} style={{ ...linkBtn, color: P.muted }}>
+            Skip for now — keep everything on this device only
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Account sheet ────────────────────────────────────────────────────────────
+function AccountSheet({ email, syncState, onSyncNow, onSignOut, onClose }) {
+  const status = syncState.status === "syncing" ? "Syncing…"
+    : syncState.status === "error" ? `Sync failed: ${syncState.error}`
+    : syncState.at ? `Synced ${timeAgo(syncState.at)} ago`
+    : "Waiting for first sync";
+
+  return (
+    <div style={{
+      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 120,
+      display: "flex", flexDirection: "column", justifyContent: "flex-end",
+    }}>
+      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "22px 20px 44px" }}>
+        <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 20px" }} />
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+          <span style={{ color: P.text, fontWeight: 700, fontSize: 17, letterSpacing: "-0.3px" }}>Account</span>
+          <button onClick={onClose} aria-label="Close account" style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+            <Ico d={ICONS.x} color={P.muted} size={18} />
+          </button>
+        </div>
+
+        <div style={{ display: "flex", gap: 12, alignItems: "center", marginBottom: 18 }}>
+          <span style={{
+            width: 40, height: 40, borderRadius: 12, background: P.accentSoft,
+            display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0,
+          }}>
+            <Ico d={ICONS.user} color={P.accent} size={20} />
+          </span>
+          <span style={{ minWidth: 0 }}>
+            <span style={{ display: "block", color: P.text, fontWeight: 600, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {email}
+            </span>
+            <span style={{ display: "block", color: syncState.status === "error" ? P.danger : P.muted, fontSize: 13, marginTop: 2 }}>
+              {status}
+            </span>
+          </span>
+        </div>
+
+        <button onClick={onSyncNow} disabled={syncState.status === "syncing"} style={{
+          width: "100%", padding: "13px 0", borderRadius: 12, border: `1px solid ${P.border}`,
+          background: P.pill, color: P.text, fontWeight: 600, fontSize: 14, cursor: "pointer",
+        }}>Sync now</button>
+        <button onClick={onSignOut} style={{
+          marginTop: 8, width: "100%", padding: "13px 0", borderRadius: 12, border: `1px solid ${P.border}`,
+          background: "transparent", color: P.danger, fontWeight: 600, fontSize: 14, cursor: "pointer",
+        }}>Sign out</button>
+
+        <p style={{ color: P.muted, fontSize: 12, margin: "14px 0 0", lineHeight: 1.5 }}>
+          Signing out keeps your saves on this device — they just stop syncing
+          until you sign back in.
+        </p>
+      </div>
+    </div>
+  );
+}
+
 // ── App ───────────────────────────────────────────────────────────────────────
 export default function App() {
   const [items, setItems] = useState([]);
@@ -1073,6 +1241,115 @@ export default function App() {
   const [editingLink, setEditingLink] = useState(null);
   const [archiveMode, setArchiveMode] = useState(false); // articles tab: browsing the archive
   const [archFilter, setArchFilter] = useState("All"); // "All" | "revisit" | "history"
+
+  // Account + sync. With no Supabase keys configured all of this stays inert
+  // and the app is exactly the local-only app it always was.
+  const [session, setSession] = useState(null);
+  const [authReady, setAuthReady] = useState(!syncConfigured);
+  const [skippedLogin, setSkippedLogin] = useState(() => {
+    try { return localStorage.getItem("rl_skip_login") === "1"; } catch { return false; }
+  });
+  const [showAccount, setShowAccount] = useState(false);
+  const [syncState, setSyncState] = useState({ status: "idle", at: null, error: "" });
+  const engineRef = useRef(null);
+  const pushTimer = useRef(null);
+  const lastFocusSync = useRef(0);
+  const userId = session && session.user ? session.user.id : null;
+
+  // Latest state, for sync calls that fire outside the render cycle.
+  const stateRef = useRef(null);
+  stateRef.current = { items, quotes, sites, links, cats, siteCats };
+
+  useEffect(() => {
+    if (!supabase) return;
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      setAuthReady(true);
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, s) => {
+      setSession(s);
+      // A real sign-in supersedes any earlier "skip" — signing out later
+      // should land back on the login screen, not silently go local.
+      if (s) {
+        try { localStorage.removeItem("rl_skip_login"); } catch { /* ignore */ }
+        setSkippedLogin(false);
+      }
+    });
+    return () => sub.subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    engineRef.current = userId
+      ? createSyncEngine(supabase, userId, { load: loadKV, save: saveKV })
+      : null;
+  }, [userId]);
+
+  const runFullSync = async () => {
+    const engine = engineRef.current;
+    if (!engine || !loaded || engine.busy) return;
+    setSyncState((s) => ({ ...s, status: "syncing", error: "" }));
+    try {
+      const res = await engine.fullSync(stateRef.current);
+      if (res && res.changed) {
+        const st = res.state;
+        setItems(st.items); setQuotes(st.quotes); setSites(st.sites); setLinks(st.links);
+        if (st.cats) setCats(st.cats);
+        if (st.siteCats) setSiteCats(st.siteCats);
+      }
+      setSyncState({ status: "idle", at: new Date().toISOString(), error: "" });
+    } catch (e) {
+      setSyncState({ status: "error", at: null, error: (e && e.message) || "sync failed" });
+    }
+  };
+
+  // Full pull+merge+push on sign-in / app open. First login with an empty
+  // account is the auto-import: everything local uploads.
+  useEffect(() => {
+    if (loaded && userId) runFullSync();
+  }, [loaded, userId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Coming back to the tab/PWA → pick up what other devices pushed.
+  useEffect(() => {
+    if (!userId || !loaded) return;
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - lastFocusSync.current < 60000) return;
+      lastFocusSync.current = Date.now();
+      runFullSync();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [userId, loaded]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Debounced push after local edits. If a full sync is mid-flight, retry
+  // shortly rather than dropping the change on the floor.
+  useEffect(() => {
+    if (!loaded || !userId) return;
+    const attempt = async () => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      if (engine.busy) { pushTimer.current = setTimeout(attempt, 2000); return; }
+      try {
+        const res = await engine.pushChanges(stateRef.current);
+        if (res && res.pushed) {
+          setSyncState({ status: "idle", at: new Date().toISOString(), error: "" });
+        }
+      } catch (e) {
+        setSyncState({ status: "error", at: null, error: (e && e.message) || "sync failed" });
+      }
+    };
+    pushTimer.current = setTimeout(attempt, 1500);
+    return () => clearTimeout(pushTimer.current);
+  }, [items, quotes, sites, links, cats, siteCats, loaded, userId]);
+
+  const skipLogin = () => {
+    try { localStorage.setItem("rl_skip_login", "1"); } catch { /* ignore */ }
+    setSkippedLogin(true);
+  };
+  const signOut = async () => {
+    setShowAccount(false);
+    await supabase.auth.signOut();
+  };
 
   // Items live in IndexedDB (see storage.js) — full article HTML would blow
   // through localStorage's ~5MB cap fast. Load once, then persist on change,
@@ -1249,6 +1526,15 @@ export default function App() {
   for (const s of sites) siteCatCounts[s.category] = (siteCatCounts[s.category] || 0) + 1;
   const shownSites = sites.filter(s => siteCat === "All" || s.category === siteCat);
 
+  // Until the stored session is known, render just the backdrop — flashing
+  // the login screen at an already-signed-in user would look broken.
+  if (syncConfigured && !authReady) {
+    return <div style={{ background: P.bg, minHeight: "100vh" }} />;
+  }
+  if (syncConfigured && !session && !skippedLogin) {
+    return <AuthScreen onSkip={skipLogin} />;
+  }
+
   return (
     <div style={{ background: P.bg, minHeight: "100vh", fontFamily: "system-ui, -apple-system, sans-serif", color: P.text }}>
       <style>{`
@@ -1299,6 +1585,19 @@ export default function App() {
             </p>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            {syncConfigured && (
+              <button
+                onClick={() => (session ? setShowAccount(true) : setSkippedLogin(false))}
+                title={session ? "Account" : "Sign in"} aria-label={session ? "Account" : "Sign in"}
+                style={{
+                  background: P.pill, border: "1px solid transparent", color: P.muted,
+                  borderRadius: 8, padding: "6px 11px", fontSize: 12, fontWeight: 600, cursor: "pointer",
+                }}>
+                <Ico d={ICONS.user}
+                  color={syncState.status === "error" ? P.danger : session ? P.accent : P.muted}
+                  size={14} />
+              </button>
+            )}
             {view === "articles" && !archiveMode && (
               <button onClick={() => setUnreadOnly(v => !v)} title="Unread only" style={{
                 background: unreadOnly ? P.accentSoft : P.pill,
@@ -1512,6 +1811,12 @@ export default function App() {
           footer={`Deleting a category moves its websites to ${FALLBACK_CAT}. Renaming updates them.`}
           onAdd={addSiteCat} onRename={renameSiteCat} onDelete={deleteSiteCat}
           onClose={() => setManagingSiteCats(false)} />
+      )}
+
+      {showAccount && session && (
+        <AccountSheet email={session.user.email} syncState={syncState}
+          onSyncNow={runFullSync} onSignOut={signOut}
+          onClose={() => setShowAccount(false)} />
       )}
     </div>
   );
