@@ -10,12 +10,23 @@ shell, and articles stored locally in IndexedDB.
 
 - **Full article extraction, no AI** — save a URL and Readability pulls
   the title, byline, excerpt, and clean article HTML server-side
-  (`api/extract.js`); read it distraction-free inside the app. If a page
-  can't be extracted (paywall, JS-only rendering), the link still saves
-  with an "Open original" button.
+  (`api/extract.js`); read it distraction-free inside the app.
+  - **MSN articles** (`msn.com/.../ar-XXXX`) are a special case: the
+    page is a JS shell with no article in the HTML, so the function
+    fetches the article from MSN's public content API instead — full
+    text, byline, and images included.
+  - Other JS-rendered or paywalled pages fall back to the page's head
+    metadata (og:title / description), so the save still gets its **real
+    title and description** instead of a bare hostname; reading uses the
+    "Open original" button.
 - **Manual categorization** — pick the category on the save sheet
   (defaults to "Other"), and change it any time by tapping the category
-  pill in the reader.
+  pill in the reader **or on a list card** (no need to open the
+  article).
+- **Custom categories** — add, rename, or delete categories via the
+  "Edit ✎" pill in any category picker. Renames follow through to saved
+  articles; deleting a category moves its articles to "Other" (the fixed
+  fallback). Stored locally alongside your articles.
 - **Installable PWA** — add to home screen on Android/iOS. On Android
   the app registers as a **share target**: share a link from any app →
   "Later" → it lands in the save sheet. (iOS Safari doesn't support the
