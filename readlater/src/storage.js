@@ -114,28 +114,44 @@ export const saveSites = (sites) => saveList(SITES_KEY, sites);
 export const loadLinks = () => loadList(LINKS_KEY);
 export const saveLinks = (links) => saveList(LINKS_KEY, links);
 
-// Website tags: array of {name, color}, same shape as categories. Null means
-// "never customized" — the app seeds its defaults.
-const SITE_TAGS_KEY = "rl_site_tags";
+// Website categories: array of {name, color}, same shape as article
+// categories. Null means "never customized" — the app seeds its defaults.
+const SITE_CATS_KEY = "rl_site_cats";
 
-export async function loadSiteTags() {
+export async function loadSiteCats() {
   try {
-    const tags = await idbGet(SITE_TAGS_KEY);
-    if (Array.isArray(tags)) return tags;
+    const cats = await idbGet(SITE_CATS_KEY);
+    if (Array.isArray(cats)) return cats;
   } catch { /* fall through */ }
   try {
-    const raw = localStorage.getItem(SITE_TAGS_KEY);
+    const raw = localStorage.getItem(SITE_CATS_KEY);
     if (raw) return JSON.parse(raw);
   } catch { /* storage unavailable */ }
   return null;
 }
 
-export async function saveSiteTags(tags) {
+export async function saveSiteCats(cats) {
   try {
-    await idbSet(SITE_TAGS_KEY, tags);
+    await idbSet(SITE_CATS_KEY, cats);
   } catch {
-    try { localStorage.setItem(SITE_TAGS_KEY, JSON.stringify(tags)); } catch { /* storage unavailable */ }
+    try { localStorage.setItem(SITE_CATS_KEY, JSON.stringify(cats)); } catch { /* storage unavailable */ }
   }
+}
+
+// Legacy website tags (the short-lived multi-select era) — read once to seed
+// the category set on first load after the upgrade, never written again.
+const LEGACY_SITE_TAGS_KEY = "rl_site_tags";
+
+export async function loadLegacySiteTags() {
+  try {
+    const tags = await idbGet(LEGACY_SITE_TAGS_KEY);
+    if (Array.isArray(tags)) return tags;
+  } catch { /* fall through */ }
+  try {
+    const raw = localStorage.getItem(LEGACY_SITE_TAGS_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch { /* storage unavailable */ }
+  return null;
 }
 
 // Custom categories: array of {name, color}. Null means "never customized" —
