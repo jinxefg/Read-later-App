@@ -85,6 +85,35 @@ export async function saveQuotes(quotes) {
   }
 }
 
+// Websites and links: arrays of {id, url, title, note, savedAt}. Same shape,
+// separate keys — websites are whole sites worth revisiting, links are
+// one-off URLs — and neither ever mixes with articles or quotes.
+const SITES_KEY = "rl_sites";
+const LINKS_KEY = "rl_links";
+
+async function loadList(key) {
+  try {
+    const list = await idbGet(key);
+    if (Array.isArray(list)) return list;
+  } catch { /* fall through */ }
+  try {
+    return JSON.parse(localStorage.getItem(key) || "[]");
+  } catch { return []; }
+}
+
+async function saveList(key, list) {
+  try {
+    await idbSet(key, list);
+  } catch {
+    try { localStorage.setItem(key, JSON.stringify(list)); } catch { /* storage unavailable */ }
+  }
+}
+
+export const loadSites = () => loadList(SITES_KEY);
+export const saveSites = (sites) => saveList(SITES_KEY, sites);
+export const loadLinks = () => loadList(LINKS_KEY);
+export const saveLinks = (links) => saveList(LINKS_KEY, links);
+
 // Custom categories: array of {name, color}. Null means "never customized" —
 // the app seeds its defaults.
 const CATS_KEY = "rl_categories";

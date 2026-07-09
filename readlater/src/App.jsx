@@ -1,6 +1,9 @@
 import { useState, useEffect } from "react";
 import DOMPurify from "dompurify";
-import { loadItems, saveItems, loadCategories, saveCategories, loadQuotes, saveQuotes } from "./storage";
+import {
+  loadItems, saveItems, loadCategories, saveCategories,
+  loadQuotes, saveQuotes, loadSites, saveSites, loadLinks, saveLinks,
+} from "./storage";
 
 // Warm dark theme: espresso darks, cream text, terracotta accent, earthy
 // category colors (sage/amber/clay) — cozy paper-and-ink, no purple.
@@ -81,6 +84,31 @@ function readTime(text) {
   return Math.max(1, Math.round(text.trim().split(/\s+/).length / 200));
 }
 
+// "google.com" pasted without a scheme is still obviously a URL — add
+// https:// so bookmarks work as tap targets.
+function normalizeUrl(url) {
+  const u = url.trim();
+  if (!u) return "";
+
+  const candidate = /^https?:\/\//i.test(u) ? u : `https://${u}`;
+  try {
+    const parsed = new URL(candidate);
+    const protocol = parsed.protocol.toLowerCase();
+    if (protocol !== "http:" && protocol !== "https:") return "";
+    return parsed.toString();
+  } catch {
+    return "";
+  }
+}
+
+// Stable tile color for a bookmark, derived from its domain.
+function domainColor(url) {
+  const d = getDomain(url);
+  let h = 0;
+  for (const ch of d) h = (h * 31 + ch.charCodeAt(0)) % 997;
+  return CAT_PALETTE[h % CAT_PALETTE.length];
+}
+
 // Title when extraction has nothing better: hostname for a bare URL,
 // otherwise the first non-empty line of the clipped text.
 function localTitle(content) {
@@ -134,6 +162,9 @@ const ICONS = {
   grid: ["M3 3h7v7H3z", "M14 3h7v7h-7z", "M14 14h7v7h-7z", "M3 14h7v7H3z"],
   pencil: ["M17 3a2.83 2.83 0 014 4L7.5 20.5 2 22l1.5-5.5L17 3z"],
   copy: ["M9 9h11v11H9z", "M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"],
+  archive: ["M21 8v11a2 2 0 01-2 2H5a2 2 0 01-2-2V8", "M1 3h22v5H1z", "M10 12h4"],
+  restore: ["M21 8v11a2 2 0 01-2 2H5a2 2 0 01-2-2V8", "M1 3h22v5H1z", "M12 18v-6", "M9 15l3 3 3-3"],
+  globe: ["M12 2a10 10 0 100 20 10 10 0 000-20z", "M2 12h20", "M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"],
 };
 
 // ── Spinner ───────────────────────────────────────────────────────────────────
@@ -525,11 +556,187 @@ function QuoteCard({ quote, onEdit, onDelete }) {
   );
 }
 
+// ── Archive options ──────────────────────────────────────────────────────────
+// Two-tier archive: "revisit" for pieces worth coming back to, "history" for
+// done-with-it reads kept only as a record. Shared by cards and the reader.
+const ARCHIVE_KINDS = [
+  { kind: "revisit", label: "Revisit", hint: "might come back to it" },
+  { kind: "history", label: "History", hint: "done with it, keep the record" },
+];
+
+function ArchiveOptions({ onPick }) {
+  return (
+    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+      {ARCHIVE_KINDS.map(({ kind, label, hint }) => (
+        <button key={kind} onClick={() => onPick(kind)} style={{
+          background: P.pill, border: `1px solid ${P.border}`, color: P.mutedLight,
+          borderRadius: 20, padding: "6px 13px", fontSize: 12, fontWeight: 600,
+          cursor: "pointer", whiteSpace: "nowrap", letterSpacing: "-0.1px",
+          display: "flex", alignItems: "center", gap: 5,
+        }}>
+          <Ico d={ICONS.archive} color={P.mutedLight} size={13} />
+          {label}
+          <span style={{ color: P.muted, fontWeight: 400 }}>· {hint}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// ── Bookmark sheet (websites + links) ────────────────────────────────────────
+// Websites and links are plain bookmarks: a URL, a name, an optional note.
+// No categories, no extraction — but if the name is left blank on a new save,
+// the extract endpoint fills in the page's real title (fallback: the domain).
+// Pass `item` to edit in place (keeps id + savedAt; no fetch on edit).
+function BookmarkModal({ kind, item, onClose, onSave }) {
+  const noun = kind === "site" ? "website" : "link";
+  const [url, setUrl] = useState(item ? item.url : "");
+  const [title, setTitle] = useState(item ? item.title : "");
+  const [note, setNote] = useState(item ? item.note || "" : "");
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState("");
+
+  const save = async () => {
+    const u = normalizeUrl(url);
+    if (!u) { setErr("Nothing to save."); return; }
+    try { new URL(u); } catch { setErr("That doesn't look like a URL."); return; }
+    setLoading(true); setErr("");
+    let name = title.trim();
+    if (!name && !item) {
+      const article = await extractArticle(u);
+      name = (article && article.title) || "";
+    }
+    onSave({
+      ...(item || {
+        id: (Date.now() + Math.random()).toString(36),
+        savedAt: new Date().toISOString(),
+      }),
+      url: u,
+      title: name || getDomain(u),
+      note: note.trim(),
+    });
+    setLoading(false);
+  };
+
+  const inp = {
+    width: "100%", background: P.bg, border: `1px solid ${P.border}`,
+    borderRadius: 10, padding: "12px 14px", color: P.text, fontSize: 15,
+    resize: "none", boxSizing: "border-box", fontFamily: "inherit",
+  };
+
+  return (
+    <div style={{
+      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 100,
+      display: "flex", flexDirection: "column", justifyContent: "flex-end"
+    }}>
+      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "22px 20px 44px" }}>
+        <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 20px" }} />
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}>
+          <span style={{ color: P.text, fontWeight: 700, fontSize: 17, letterSpacing: "-0.3px" }}>
+            {item ? `Edit ${noun}` : `Save a ${noun}`}
+          </span>
+          <button onClick={onClose} aria-label="Close" style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+            <Ico d={ICONS.x} color={P.muted} size={18} />
+          </button>
+        </div>
+
+        <textarea value={url} onChange={e => setUrl(e.target.value)}
+          placeholder="https://…" rows={2} style={inp} />
+        <input value={title} onChange={e => setTitle(e.target.value)}
+          placeholder={item ? "Name" : "Name (optional — auto-filled from the page)"}
+          style={{ ...inp, marginTop: 8, resize: undefined }} />
+        <input value={note} onChange={e => setNote(e.target.value)}
+          placeholder="Note (optional)" style={{ ...inp, marginTop: 8, resize: undefined }} />
+
+        {err && <p style={{ color: P.danger, fontSize: 13, margin: "8px 0 0" }}>{err}</p>}
+
+        <button onClick={save} disabled={loading} style={{
+          marginTop: 14, width: "100%", padding: "14px 0", borderRadius: 13, border: "none",
+          background: loading ? P.border : P.accent,
+          color: loading ? P.text : P.bg, fontWeight: 700, fontSize: 15,
+          cursor: loading ? "default" : "pointer", letterSpacing: "-0.2px",
+          display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
+        }}>
+          {loading ? <><Spin /> Saving…</> : item ? "Save changes" : `Save ${noun}`}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ── Bookmark card (websites + links) ─────────────────────────────────────────
+// The whole card is a link — tapping it opens the site. Edit/copy/delete are
+// explicit buttons that don't navigate.
+function BookmarkCard({ item, onEdit, onDelete }) {
+  const [copied, setCopied] = useState(false);
+  const color = domainColor(item.url);
+  const domain = getDomain(item.url);
+
+  const act = (fn) => (e) => { e.preventDefault(); e.stopPropagation(); fn(); };
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(item.url);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch { /* clipboard unavailable — ignore */ }
+  };
+
+  return (
+    <a href={item.url} target="_blank" rel="noopener noreferrer" style={{
+      display: "flex", gap: 12, alignItems: "flex-start", textDecoration: "none",
+      background: P.card, borderRadius: 14, padding: "14px 16px", marginBottom: 10,
+      border: `1px solid ${P.border}`,
+    }}>
+      <span aria-hidden="true" style={{
+        width: 38, height: 38, borderRadius: 10, background: color + "26",
+        color, display: "flex", alignItems: "center", justifyContent: "center",
+        fontSize: 17, fontWeight: 800, flexShrink: 0, textTransform: "uppercase",
+        border: `1px solid ${color}44`, marginTop: 2,
+      }}>
+        {(item.title || domain).trim().charAt(0)}
+      </span>
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{
+          display: "block", color: P.text, fontWeight: 700, fontSize: 15,
+          lineHeight: 1.3, letterSpacing: "-0.2px", overflow: "hidden",
+          textOverflow: "ellipsis", whiteSpace: "nowrap",
+        }}>{item.title}</span>
+        <span style={{
+          display: "block", color: P.muted, fontSize: 12, marginTop: 2,
+          overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+        }}>{domain} · {timeAgo(item.savedAt)}</span>
+        {item.note && (
+          <span style={{ display: "block", color: P.mutedLight, fontSize: 13, lineHeight: 1.5, marginTop: 5 }}>
+            {item.note}
+          </span>
+        )}
+      </span>
+      <span style={{ display: "flex", gap: 2, flexShrink: 0, marginTop: 4 }}>
+        <button onClick={act(copy)} title="Copy URL" aria-label="Copy URL"
+          style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+          {copied
+            ? <Ico d={ICONS.check} color={P.accent} size={15} />
+            : <Ico d={ICONS.copy} color={P.mutedLight} size={15} />}
+        </button>
+        <button onClick={act(onEdit)} title="Edit" aria-label="Edit"
+          style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+          <Ico d={ICONS.pencil} color={P.mutedLight} size={15} />
+        </button>
+        <button onClick={act(onDelete)} title="Delete" aria-label="Delete"
+          style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+          <Ico d={ICONS.trash} color={P.danger} size={15} />
+        </button>
+      </span>
+    </a>
+  );
+}
+
 // ── Reader ────────────────────────────────────────────────────────────────────
-function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, onManage }) {
+function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, onManage, onArchive, onRestore }) {
   const cc = catColor(cats, item.category);
   const [copied, setCopied] = useState(false);
   const [pickingCat, setPickingCat] = useState(false);
+  const [archiving, setArchiving] = useState(false);
 
   const handleShare = async () => {
     if (navigator.share) {
@@ -547,19 +754,37 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
       <div style={{
         position: "sticky", top: 0, background: P.bg + "EE",
         backdropFilter: "blur(10px)", borderBottom: `1px solid ${P.border}`,
-        padding: "14px 20px", display: "flex", justifyContent: "space-between", alignItems: "center", zIndex: 10
+        padding: "14px 20px", zIndex: 10
       }}>
-        <button onClick={onClose} style={{ background: "none", border: "none", cursor: "pointer", display: "flex", gap: 6, alignItems: "center" }}>
-          <Ico d={ICONS.arrow} color={P.mutedLight} size={20} />
-        </button>
-        <div style={{ display: "flex", gap: 16 }}>
-          <button onClick={onToggleRead} style={{ background: "none", border: "none", cursor: "pointer" }}>
-            <Ico d={ICONS.check} color={item.read ? P.accent : P.muted} size={20} />
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <button onClick={onClose} style={{ background: "none", border: "none", cursor: "pointer", display: "flex", gap: 6, alignItems: "center" }}>
+            <Ico d={ICONS.arrow} color={P.mutedLight} size={20} />
           </button>
-          <button onClick={onDelete} style={{ background: "none", border: "none", cursor: "pointer" }}>
-            <Ico d={ICONS.trash} color={P.danger} size={20} />
-          </button>
+          <div style={{ display: "flex", gap: 16 }}>
+            <button onClick={onToggleRead} title="Mark read/unread" style={{ background: "none", border: "none", cursor: "pointer" }}>
+              <Ico d={ICONS.check} color={item.read ? P.accent : P.muted} size={20} />
+            </button>
+            {item.archive ? (
+              <button onClick={onRestore} title="Restore to reading list" aria-label="Restore to reading list"
+                style={{ background: "none", border: "none", cursor: "pointer" }}>
+                <Ico d={ICONS.restore} color={P.accent} size={20} />
+              </button>
+            ) : (
+              <button onClick={() => setArchiving(v => !v)} title="Archive" aria-label="Archive"
+                style={{ background: "none", border: "none", cursor: "pointer" }}>
+                <Ico d={ICONS.archive} color={archiving ? P.accent : P.muted} size={20} />
+              </button>
+            )}
+            <button onClick={onDelete} title="Delete" style={{ background: "none", border: "none", cursor: "pointer" }}>
+              <Ico d={ICONS.trash} color={P.danger} size={20} />
+            </button>
+          </div>
         </div>
+        {archiving && !item.archive && (
+          <div style={{ marginTop: 12 }}>
+            <ArchiveOptions onPick={onArchive} />
+          </div>
+        )}
       </div>
 
       <div style={{ padding: "26px 20px 64px", maxWidth: 640, margin: "0 auto" }}>
@@ -644,9 +869,11 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
 // ── Card ──────────────────────────────────────────────────────────────────────
 // The category pill is tappable: recategorize straight from the list without
 // opening the reader.
-function Card({ item, cats, onClick, onSetCategory }) {
+function Card({ item, cats, onClick, onSetCategory, onArchive, onRestore }) {
   const cc = catColor(cats, item.category);
   const [picking, setPicking] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+  const archLabel = item.archive && (ARCHIVE_KINDS.find(k => k.kind === item.archive) || {}).label;
   return (
     <div onClick={onClick} style={{
       background: P.card, borderRadius: 14, padding: "15px 16px", marginBottom: 10,
@@ -670,13 +897,28 @@ function Card({ item, cats, onClick, onSetCategory }) {
             {getDomain(item.source)}
           </span>
         }
-        {item.read && <span style={{ color: P.accent, fontSize: 11, marginLeft: "auto", opacity: 0.8 }}>read</span>}
+        {archLabel && (
+          <span style={{
+            color: P.mutedLight, fontSize: 10, fontWeight: 700, letterSpacing: "0.07em",
+            textTransform: "uppercase", marginLeft: "auto", display: "flex",
+            alignItems: "center", gap: 4,
+          }}>
+            <Ico d={ICONS.archive} color={P.mutedLight} size={11} /> {archLabel}
+          </span>
+        )}
+        {!archLabel && item.read && <span style={{ color: P.accent, fontSize: 11, marginLeft: "auto", opacity: 0.8 }}>read</span>}
       </div>
 
       {picking && (
         <div onClick={(e) => e.stopPropagation()} style={{ marginBottom: 10 }}>
           <CategoryPicker cats={cats} value={item.category}
             onPick={(c) => { onSetCategory(c); setPicking(false); }} />
+        </div>
+      )}
+
+      {archiving && !item.archive && (
+        <div onClick={(e) => e.stopPropagation()} style={{ marginBottom: 10 }}>
+          <ArchiveOptions onPick={(kind) => { onArchive(kind); setArchiving(false); }} />
         </div>
       )}
 
@@ -701,25 +943,50 @@ function Card({ item, cats, onClick, onSetCategory }) {
         <span style={{ color: P.muted, fontSize: 12 }}>{timeAgo(item.savedAt)}</span>
         <span style={{ color: P.border }}>·</span>
         <span style={{ color: P.muted, fontSize: 12 }}>{item.readTime} min read</span>
+        {item.archive ? (
+          <button title="Restore to reading list" aria-label="Restore to reading list"
+            onClick={(e) => { e.stopPropagation(); onRestore(); }}
+            style={{
+              background: "none", border: "none", cursor: "pointer", padding: 2,
+              marginLeft: "auto", display: "flex", alignItems: "center", gap: 5,
+              color: P.accent, fontSize: 12, fontWeight: 600,
+            }}>
+            <Ico d={ICONS.restore} color={P.accent} size={14} /> Restore
+          </button>
+        ) : (
+          <button title="Archive" aria-label="Archive"
+            onClick={(e) => { e.stopPropagation(); setArchiving(v => !v); }}
+            style={{
+              background: "none", border: "none", cursor: "pointer", padding: 2,
+              marginLeft: "auto", display: "flex", alignItems: "center",
+            }}>
+            <Ico d={ICONS.archive} color={archiving ? P.accent : P.muted} size={14} />
+          </button>
+        )}
       </div>
     </div>
   );
 }
 
-function Empty({ filtered, quotes }) {
+function Empty({ view, filtered, archive }) {
+  const icon = view === "quotes"
+    ? <span style={{ color: P.muted, fontSize: 44, fontFamily: "Georgia, serif" }}>“”</span>
+    : <Ico d={archive ? ICONS.archive : view === "sites" ? ICONS.globe : view === "links" ? ICONS.link : ICONS.bookmark}
+        color={P.muted} size={40} />;
+  const [title, hint] =
+    archive ? (filtered
+      ? ["Nothing here", "Try the other archive filter."]
+      : ["Archive is empty", "Archive a read article from its card or the reader."]) :
+    filtered ? ["Nothing here", "Try a different filter."] :
+    view === "quotes" ? ["No quotes yet", "Tap + to save a line you love."] :
+    view === "sites" ? ["No websites yet", "Tap + to bookmark a site worth keeping."] :
+    view === "links" ? ["No links yet", "Tap + to save a link."] :
+    ["Nothing saved yet", "Tap + to save a URL or clip some text."];
   return (
     <div style={{ textAlign: "center", padding: "70px 24px" }}>
-      <div style={{ fontSize: 36, marginBottom: 14, opacity: 0.4 }}>
-        {quotes
-          ? <span style={{ color: P.muted, fontSize: 44, fontFamily: "Georgia, serif" }}>“”</span>
-          : <Ico d={ICONS.bookmark} color={P.muted} size={40} />}
-      </div>
-      <p style={{ color: P.text, fontWeight: 700, fontSize: 16, margin: "0 0 8px" }}>
-        {quotes ? "No quotes yet" : filtered ? "Nothing here" : "Nothing saved yet"}
-      </p>
-      <p style={{ color: P.muted, fontSize: 14, margin: 0, lineHeight: 1.6 }}>
-        {quotes ? "Tap + to save a line you love." : filtered ? "Try a different filter." : "Tap + to save a URL or clip some text."}
-      </p>
+      <div style={{ fontSize: 36, marginBottom: 14, opacity: 0.4 }}>{icon}</div>
+      <p style={{ color: P.text, fontWeight: 700, fontSize: 16, margin: "0 0 8px" }}>{title}</p>
+      <p style={{ color: P.muted, fontSize: 14, margin: 0, lineHeight: 1.6 }}>{hint}</p>
     </div>
   );
 }
@@ -728,9 +995,11 @@ function Empty({ filtered, quotes }) {
 export default function App() {
   const [items, setItems] = useState([]);
   const [quotes, setQuotes] = useState([]);
+  const [sites, setSites] = useState([]);
+  const [links, setLinks] = useState([]);
   const [cats, setCats] = useState(DEFAULT_CATEGORIES);
   const [loaded, setLoaded] = useState(false);
-  const [view, setView] = useState("articles"); // "articles" | "quotes"
+  const [view, setView] = useState("articles"); // "articles" | "quotes" | "sites" | "links"
   const [cat, setCat] = useState("All");
   const [showAdd, setShowAdd] = useState(false);
   const [prefillUrl, setPrefillUrl] = useState("");
@@ -738,17 +1007,24 @@ export default function App() {
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [managingCats, setManagingCats] = useState(false);
   const [editingQuote, setEditingQuote] = useState(null); // quote being edited, or null
+  const [editingSite, setEditingSite] = useState(null);
+  const [editingLink, setEditingLink] = useState(null);
+  const [archiveMode, setArchiveMode] = useState(false); // articles tab: browsing the archive
+  const [archFilter, setArchFilter] = useState("All"); // "All" | "revisit" | "history"
 
   // Items live in IndexedDB (see storage.js) — full article HTML would blow
   // through localStorage's ~5MB cap fast. Load once, then persist on change,
   // but never before the initial load has finished (it would wipe the store).
   useEffect(() => {
-    Promise.all([loadItems(), loadCategories(), loadQuotes()]).then(([storedItems, storedCats, storedQuotes]) => {
-      setItems(storedItems);
-      if (storedCats) setCats(warmCats(storedCats));
-      setQuotes(storedQuotes);
-      setLoaded(true);
-    });
+    Promise.all([loadItems(), loadCategories(), loadQuotes(), loadSites(), loadLinks()])
+      .then(([storedItems, storedCats, storedQuotes, storedSites, storedLinks]) => {
+        setItems(storedItems);
+        if (storedCats) setCats(warmCats(storedCats));
+        setQuotes(storedQuotes);
+        setSites(storedSites);
+        setLinks(storedLinks);
+        setLoaded(true);
+      });
   }, []);
 
   useEffect(() => {
@@ -763,6 +1039,14 @@ export default function App() {
     if (loaded) saveQuotes(quotes);
   }, [quotes, loaded]);
 
+  useEffect(() => {
+    if (loaded) saveSites(sites);
+  }, [sites, loaded]);
+
+  useEffect(() => {
+    if (loaded) saveLinks(links);
+  }, [links, loaded]);
+
   // Check URL params for share target (when installed as PWA)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -770,12 +1054,17 @@ export default function App() {
     if (sharedUrl) {
       setPrefillUrl(sharedUrl);
       setView("articles"); // shared URLs are article saves, whatever tab was open
+      setArchiveMode(false);
       setShowAdd(true);
       window.history.replaceState({}, "", window.location.pathname);
     }
   }, []);
 
-  const save = (item) => { setItems(p => [item, ...p]); setShowAdd(false); setPrefillUrl(""); };
+  const save = (item) => {
+    setItems(p => [item, ...p]);
+    setShowAdd(false); setPrefillUrl("");
+    setArchiveMode(false); // a fresh save lands in the main list — show it
+  };
   const del = (id) => { setItems(p => p.filter(i => i.id !== id)); setReading(null); };
   const saveQuote = (q) => { setQuotes(p => [q, ...p]); setShowAdd(false); };
   const updateQuote = (q) => {
@@ -783,8 +1072,22 @@ export default function App() {
     setEditingQuote(null);
   };
   const delQuote = (id) => { setQuotes(p => p.filter(q => q.id !== id)); };
+  const saveSite = (s) => { setSites(p => [s, ...p]); setShowAdd(false); };
+  const updateSite = (s) => { setSites(p => p.map(x => x.id === s.id ? s : x)); setEditingSite(null); };
+  const delSite = (id) => { setSites(p => p.filter(s => s.id !== id)); };
+  const saveLink = (l) => { setLinks(p => [l, ...p]); setShowAdd(false); };
+  const updateLink = (l) => { setLinks(p => p.map(x => x.id === l.id ? l : x)); setEditingLink(null); };
+  const delLink = (id) => { setLinks(p => p.filter(l => l.id !== id)); };
   const toggleRead = (id) => {
     setItems(p => p.map(i => i.id === id ? { ...i, read: !i.read } : i));
+  };
+  // Archiving implies the article was read; restoring keeps that read state.
+  const archiveItem = (id, kind) => {
+    setItems(p => p.map(i => i.id === id ? { ...i, archive: kind, read: true } : i));
+    setReading(null);
+  };
+  const restoreItem = (id) => {
+    setItems(p => p.map(i => i.id === id ? { ...i, archive: null } : i));
   };
   const setItemCategory = (id, category) => {
     setItems(p => p.map(i => i.id === id ? { ...i, category } : i));
@@ -809,16 +1112,27 @@ export default function App() {
     if (cat === name) setCat("All");
   };
 
-  const catCounts = {};
+  // Archived items leave the main list entirely — that's the point of the
+  // archive — but they keep their category, so the manager still counts them.
+  const active = items.filter(i => !i.archive);
+  const archived = items.filter(i => i.archive);
+
+  const catCounts = {}; // every item, for the category manager
   for (const i of items) catCounts[i.category] = (catCounts[i.category] || 0) + 1;
+  const activeCatCounts = {}; // main list only, for the filter pills
+  for (const i of active) activeCatCounts[i.category] = (activeCatCounts[i.category] || 0) + 1;
+  const archCounts = { revisit: 0, history: 0 };
+  for (const i of archived) if (i.archive in archCounts) archCounts[i.archive]++;
 
-  const filtered = items.filter(i => {
-    const cm = cat === "All" || i.category === cat;
-    const rm = !unreadOnly || !i.read;
-    return cm && rm;
-  });
+  const filtered = archiveMode
+    ? archived.filter(i => archFilter === "All" || i.archive === archFilter)
+    : active.filter(i => {
+        const cm = cat === "All" || i.category === cat;
+        const rm = !unreadOnly || !i.read;
+        return cm && rm;
+      });
 
-  const unread = items.filter(i => !i.read).length;
+  const unread = active.filter(i => !i.read).length;
   const readingItem = reading ? items.find(i => i.id === reading) : null;
 
   return (
@@ -861,18 +1175,36 @@ export default function App() {
             <p style={{ margin: 0, color: P.muted, fontSize: 12, marginTop: 1 }}>
               {view === "quotes"
                 ? `${quotes.length} ${quotes.length === 1 ? "quote" : "quotes"}`
-                : `${unread > 0 ? `${unread} unread` : "all read"} · ${items.length} saved`}
+                : view === "sites"
+                ? `${sites.length} ${sites.length === 1 ? "website" : "websites"}`
+                : view === "links"
+                ? `${links.length} ${links.length === 1 ? "link" : "links"}`
+                : archiveMode
+                ? `${archived.length} archived`
+                : `${unread > 0 ? `${unread} unread` : "all read"} · ${active.length} saved`}
             </p>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            {view === "articles" && (
-              <button onClick={() => setUnreadOnly(v => !v)} style={{
+            {view === "articles" && !archiveMode && (
+              <button onClick={() => setUnreadOnly(v => !v)} title="Unread only" style={{
                 background: unreadOnly ? P.accentSoft : P.pill,
                 border: `1px solid ${unreadOnly ? P.accent + "66" : "transparent"}`,
                 color: unreadOnly ? P.accent : P.muted,
                 borderRadius: 8, padding: "6px 11px", fontSize: 12, fontWeight: 600, cursor: "pointer",
               }}>
                 <Ico d={ICONS.eye} color={unreadOnly ? P.accent : P.muted} size={14} />
+              </button>
+            )}
+            {view === "articles" && (
+              <button onClick={() => { setArchiveMode(v => !v); setArchFilter("All"); }}
+                title={archiveMode ? "Back to reading list" : "Browse archive"}
+                aria-label={archiveMode ? "Back to reading list" : "Browse archive"} style={{
+                background: archiveMode ? P.accentSoft : P.pill,
+                border: `1px solid ${archiveMode ? P.accent + "66" : "transparent"}`,
+                color: archiveMode ? P.accent : P.muted,
+                borderRadius: 8, padding: "6px 11px", fontSize: 12, fontWeight: 600, cursor: "pointer",
+              }}>
+                <Ico d={ICONS.archive} color={archiveMode ? P.accent : P.muted} size={14} />
               </button>
             )}
             <button onClick={() => { setPrefillUrl(""); setShowAdd(true); }} aria-label="Add" style={{
@@ -885,9 +1217,12 @@ export default function App() {
           </div>
         </div>
 
-        {/* View switcher: reading list vs quotes */}
-        <div style={{ display: "flex", gap: 5, marginBottom: view === "articles" ? 10 : 0 }}>
-          {[["articles", "Articles"], ["quotes", "Quotes"]].map(([key, label]) => {
+        {/* View switcher: articles / quotes / websites / links */}
+        <div style={{
+          display: "flex", gap: 5, marginBottom: view === "articles" ? 10 : 0,
+          overflowX: "auto", scrollbarWidth: "none",
+        }}>
+          {[["articles", "Articles"], ["quotes", "Quotes"], ["sites", "Websites"], ["links", "Links"]].map(([key, label]) => {
             const active = view === key;
             return (
               <button key={key} onClick={() => setView(key)} style={{
@@ -895,32 +1230,49 @@ export default function App() {
                 color: active ? P.accent : P.muted,
                 border: `1px solid ${active ? P.accent + "55" : "transparent"}`,
                 borderRadius: 8, padding: "5px 14px", fontSize: 13, fontWeight: 700,
-                cursor: "pointer", letterSpacing: "-0.2px",
+                cursor: "pointer", letterSpacing: "-0.2px", whiteSpace: "nowrap", flexShrink: 0,
               }}>{label}</button>
             );
           })}
         </div>
 
-        {/* Category pills (reading list only — quotes have no categories) */}
+        {/* Articles tab: category pills, or archive filters when browsing it */}
         {view === "articles" && (
           <div style={{ display: "flex", gap: 5, overflowX: "auto", scrollbarWidth: "none", paddingBottom: 2 }}>
-            {["All", ...cats.map(c => c.name)].map(c => {
-              const n = c === "All" ? items.length : (catCounts[c] || 0);
-              if (c !== "All" && n === 0) return null;
-              const active = cat === c;
-              return (
-                <button key={c} onClick={() => setCat(c)} style={{
-                  background: active ? P.accent : P.pill,
-                  color: active ? P.bg : P.mutedLight,
-                  border: `1px solid ${active ? "transparent" : P.border}`,
-                  borderRadius: 20, padding: "5px 13px", fontSize: 12, fontWeight: 600,
-                  cursor: "pointer", whiteSpace: "nowrap", flexShrink: 0,
-                  letterSpacing: "-0.1px",
-                }}>
-                  {c}{c !== "All" && n > 0 ? ` ${n}` : ""}
-                </button>
-              );
-            })}
+            {archiveMode
+              ? [["All", archived.length], ["revisit", archCounts.revisit], ["history", archCounts.history]].map(([key, n]) => {
+                  const label = key === "All" ? "All" : (ARCHIVE_KINDS.find(k => k.kind === key) || {}).label;
+                  const active = archFilter === key;
+                  return (
+                    <button key={key} onClick={() => setArchFilter(key)} style={{
+                      background: active ? P.accent : P.pill,
+                      color: active ? P.bg : P.mutedLight,
+                      border: `1px solid ${active ? "transparent" : P.border}`,
+                      borderRadius: 20, padding: "5px 13px", fontSize: 12, fontWeight: 600,
+                      cursor: "pointer", whiteSpace: "nowrap", flexShrink: 0,
+                      letterSpacing: "-0.1px",
+                    }}>
+                      {label}{n > 0 ? ` ${n}` : ""}
+                    </button>
+                  );
+                })
+              : ["All", ...cats.map(c => c.name)].map(c => {
+                  const n = c === "All" ? active.length : (activeCatCounts[c] || 0);
+                  if (c !== "All" && n === 0) return null;
+                  const isOn = cat === c;
+                  return (
+                    <button key={c} onClick={() => setCat(c)} style={{
+                      background: isOn ? P.accent : P.pill,
+                      color: isOn ? P.bg : P.mutedLight,
+                      border: `1px solid ${isOn ? "transparent" : P.border}`,
+                      borderRadius: 20, padding: "5px 13px", fontSize: 12, fontWeight: 600,
+                      cursor: "pointer", whiteSpace: "nowrap", flexShrink: 0,
+                      letterSpacing: "-0.1px",
+                    }}>
+                      {c}{c !== "All" && n > 0 ? ` ${n}` : ""}
+                    </button>
+                  );
+                })}
           </div>
         )}
       </div>
@@ -929,18 +1281,37 @@ export default function App() {
       <div style={{ padding: "12px 14px 100px" }}>
         {view === "quotes"
           ? (quotes.length === 0
-              ? <Empty quotes />
+              ? <Empty view="quotes" />
               : quotes.map(q => (
                   <QuoteCard key={q.id} quote={q}
                     onEdit={() => setEditingQuote(q)}
                     onDelete={() => delQuote(q.id)} />
                 )))
+          : view === "sites"
+          ? (sites.length === 0
+              ? <Empty view="sites" />
+              : sites.map(s => (
+                  <BookmarkCard key={s.id} item={s}
+                    onEdit={() => setEditingSite(s)}
+                    onDelete={() => delSite(s.id)} />
+                )))
+          : view === "links"
+          ? (links.length === 0
+              ? <Empty view="links" />
+              : links.map(l => (
+                  <BookmarkCard key={l.id} item={l}
+                    onEdit={() => setEditingLink(l)}
+                    onDelete={() => delLink(l.id)} />
+                )))
           : (filtered.length === 0
-              ? <Empty filtered={cat !== "All" || unreadOnly} />
+              ? <Empty view="articles" archive={archiveMode}
+                  filtered={archiveMode ? archFilter !== "All" : (cat !== "All" || unreadOnly)} />
               : filtered.map(item => (
                   <Card key={item.id} item={item} cats={cats}
                     onClick={() => setReading(item.id)}
-                    onSetCategory={(c) => setItemCategory(item.id, c)} />
+                    onSetCategory={(c) => setItemCategory(item.id, c)}
+                    onArchive={(kind) => archiveItem(item.id, kind)}
+                    onRestore={() => restoreItem(item.id)} />
                 )))
         }
       </div>
@@ -954,11 +1325,17 @@ export default function App() {
           onDelete={() => del(readingItem.id)}
           onSetCategory={(c) => setItemCategory(readingItem.id, c)}
           onManage={() => setManagingCats(true)}
+          onArchive={(kind) => archiveItem(readingItem.id, kind)}
+          onRestore={() => restoreItem(readingItem.id)}
         />
       )}
 
       {showAdd && (view === "quotes"
         ? <QuoteModal onClose={() => setShowAdd(false)} onSave={saveQuote} />
+        : view === "sites"
+        ? <BookmarkModal kind="site" onClose={() => setShowAdd(false)} onSave={saveSite} />
+        : view === "links"
+        ? <BookmarkModal kind="link" onClose={() => setShowAdd(false)} onSave={saveLink} />
         : <AddModal cats={cats} prefillUrl={prefillUrl}
             onClose={() => { setShowAdd(false); setPrefillUrl(""); }} onSave={save}
             onManage={() => setManagingCats(true)} />
@@ -967,6 +1344,16 @@ export default function App() {
       {editingQuote && (
         <QuoteModal quote={editingQuote}
           onClose={() => setEditingQuote(null)} onSave={updateQuote} />
+      )}
+
+      {editingSite && (
+        <BookmarkModal kind="site" item={editingSite}
+          onClose={() => setEditingSite(null)} onSave={updateSite} />
+      )}
+
+      {editingLink && (
+        <BookmarkModal kind="link" item={editingLink}
+          onClose={() => setEditingLink(null)} onSave={updateLink} />
       )}
 
       {managingCats && (
