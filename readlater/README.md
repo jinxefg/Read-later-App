@@ -1,4 +1,4 @@
-# Later — read-it-later app
+# Read Later — read-it-later app
 
 A Pocket-style read-later app: save a URL and the app pulls the **full
 article text and title** (Mozilla Readability, the Firefox Reader View
@@ -29,7 +29,7 @@ shell, and articles stored locally in IndexedDB.
   fallback). Stored locally alongside your articles.
 - **Installable PWA** — add to home screen on Android/iOS. On Android
   the app registers as a **share target**: share a link from any app →
-  "Later" → it lands in the save sheet. (iOS Safari doesn't support the
+  "Read Later" → it lands in the save sheet. (iOS Safari doesn't support the
   Web Share Target API; use Add to Home Screen + paste, or an iOS
   Shortcut.)
 - **Offline** — the app shell is cached by a service worker and saved
@@ -37,7 +37,8 @@ shell, and articles stored locally in IndexedDB.
 - **Text clips** — paste any text with an optional source.
 - **Quotes** — a dedicated tab for lines you love: just the text and
   who it's by (no URL, no category). Stored separately from articles,
-  with one-tap copy formatted as `“quote” — author`.
+  with one-tap copy formatted as `“quote” — author`, edit-in-place,
+  and delete.
 - Read/unread, category filters, reader view, share/copy.
 
 ## Project structure

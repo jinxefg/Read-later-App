@@ -2,21 +2,21 @@ import { useState, useEffect } from "react";
 import DOMPurify from "dompurify";
 import { loadItems, saveItems, loadCategories, saveCategories, loadQuotes, saveQuotes } from "./storage";
 
-// Soft dark theme: warm plum darks, dusty lavender accent, muted pastels for
-// category colors — easy on the eyes, no neon.
+// Warm dark theme: espresso darks, cream text, terracotta accent, earthy
+// category colors (sage/amber/clay) — cozy paper-and-ink, no purple.
 const P = {
-  bg: "#17151E",
-  surface: "#1F1C28",
-  card: "#242030",
-  border: "#332D3F",
-  accent: "#A895DC",
-  accentDim: "#8D7BC2",
-  accentSoft: "#292236",
-  text: "#E6E3EE",
-  muted: "#817A8F",
-  mutedLight: "#ABA4B8",
-  pill: "#27222F",
-  danger: "#CD8781",
+  bg: "#191512",
+  surface: "#211C17",
+  card: "#27211B",
+  border: "#3A3229",
+  accent: "#D08B6E",
+  accentDim: "#B47358",
+  accentSoft: "#31261F",
+  text: "#EFE9E1",
+  muted: "#8F857A",
+  mutedLight: "#B5AA9D",
+  pill: "#271F19",
+  danger: "#C98277",
 };
 
 // Categories are user-editable (add/rename/delete) and persisted alongside
@@ -24,27 +24,37 @@ const P = {
 // land there — so it can't be renamed or removed.
 const FALLBACK_CAT = "Other";
 const DEFAULT_CATEGORIES = [
-  { name: "Tech", color: "#A895DC" }, { name: "Science", color: "#85C9AB" },
-  { name: "Business", color: "#DDB77E" }, { name: "Politics", color: "#D2908B" },
-  { name: "Culture", color: "#E3A8C3" }, { name: "Health", color: "#8CC5C5" },
-  { name: FALLBACK_CAT, color: "#8A8496" },
+  { name: "Tech", color: "#D08B6E" }, { name: "Science", color: "#9CBB98" },
+  { name: "Business", color: "#D6B37C" }, { name: "Politics", color: "#C98277" },
+  { name: "Culture", color: "#D3A5A5" }, { name: "Health", color: "#8FBCAD" },
+  { name: FALLBACK_CAT, color: "#9A9186" },
 ];
 // Colors handed to new categories, first unused wins.
 const CAT_PALETTE = [
-  "#A895DC", "#85C9AB", "#DDB77E", "#D2908B", "#E3A8C3", "#8CC5C5",
-  "#8FA8D8", "#BDC98B", "#D9A183", "#C3A2DE", "#8BC5AF", "#D5C285",
+  "#D08B6E", "#9CBB98", "#D6B37C", "#C98277", "#D3A5A5", "#8FBCAD",
+  "#8FA9B8", "#A9B78A", "#C9A288", "#B58B67", "#9FB3A3", "#D6C48F",
 ];
-// Persisted categories may still carry colors from the old vivid palette —
-// remap them to their soft equivalents once, on load.
-const SOFT_COLOR_MAP = {
-  "#9B6DFF": "#A895DC", "#34C78A": "#85C9AB", "#F5A623": "#DDB77E",
-  "#E05A5A": "#D2908B", "#FF7EB3": "#E3A8C3", "#52CCCC": "#8CC5C5",
-  "#6B6478": "#8A8496", "#5A8DE0": "#8FA8D8", "#B8CC52": "#BDC98B",
-  "#E08A5A": "#D9A183", "#C77DFF": "#C3A2DE", "#4AC7A0": "#8BC5AF",
-  "#E0C04A": "#D5C285",
+// Persisted categories may still carry colors from the two earlier palettes
+// (the original vivid one and the lavender-soft one) — remap them to their
+// warm equivalents once, on load. User-picked custom colors pass through.
+const WARM_COLOR_MAP = {
+  // vivid era                    // lavender era
+  "#9B6DFF": "#D08B6E",           "#A895DC": "#D08B6E",
+  "#34C78A": "#9CBB98",           "#85C9AB": "#9CBB98",
+  "#F5A623": "#D6B37C",           "#DDB77E": "#D6B37C",
+  "#E05A5A": "#C98277",           "#D2908B": "#C98277",
+  "#FF7EB3": "#D3A5A5",           "#E3A8C3": "#D3A5A5",
+  "#52CCCC": "#8FBCAD",           "#8CC5C5": "#8FBCAD",
+  "#6B6478": "#9A9186",           "#8A8496": "#9A9186",
+  "#5A8DE0": "#8FA9B8",           "#8FA8D8": "#8FA9B8",
+  "#B8CC52": "#A9B78A",           "#BDC98B": "#A9B78A",
+  "#E08A5A": "#C9A288",           "#D9A183": "#C9A288",
+  "#C77DFF": "#B58B67",           "#C3A2DE": "#B58B67",
+  "#4AC7A0": "#9FB3A3",           "#8BC5AF": "#9FB3A3",
+  "#E0C04A": "#D6C48F",           "#D5C285": "#D6C48F",
 };
-function softenCats(cats) {
-  return cats.map((c) => ({ ...c, color: SOFT_COLOR_MAP[(c.color || "").toUpperCase()] || c.color }));
+function warmCats(cats) {
+  return cats.map((c) => ({ ...c, color: WARM_COLOR_MAP[(c.color || "").toUpperCase()] || c.color }));
 }
 function catColor(cats, name) {
   const c = cats.find((c) => c.name === name);
@@ -401,19 +411,22 @@ function AddModal({ cats, onManage, onClose, onSave, prefillUrl = "" }) {
 
 // ── Quote sheet ──────────────────────────────────────────────────────────────
 // Quotes are plain text + who said it — no URL, no category. They live in
-// their own store, apart from the reading list.
-function QuoteModal({ onClose, onSave }) {
-  const [text, setText] = useState("");
-  const [by, setBy] = useState("");
+// their own store, apart from the reading list. Pass `quote` to edit an
+// existing one in place (keeps its id + savedAt).
+function QuoteModal({ quote, onClose, onSave }) {
+  const [text, setText] = useState(quote ? quote.text : "");
+  const [by, setBy] = useState(quote ? quote.by : "");
   const [err, setErr] = useState("");
 
   const save = () => {
     if (!text.trim()) { setErr("Nothing to save."); return; }
     onSave({
-      id: (Date.now() + Math.random()).toString(36),
+      ...(quote || {
+        id: (Date.now() + Math.random()).toString(36),
+        savedAt: new Date().toISOString(),
+      }),
       text: text.trim(),
       by: by.trim(),
-      savedAt: new Date().toISOString(),
     });
   };
 
@@ -431,7 +444,9 @@ function QuoteModal({ onClose, onSave }) {
       <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "22px 20px 44px" }}>
         <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 20px" }} />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}>
-          <span style={{ color: P.text, fontWeight: 700, fontSize: 17, letterSpacing: "-0.3px" }}>Save a quote</span>
+          <span style={{ color: P.text, fontWeight: 700, fontSize: 17, letterSpacing: "-0.3px" }}>
+            {quote ? "Edit quote" : "Save a quote"}
+          </span>
           <button onClick={onClose} aria-label="Close" style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
             <Ico d={ICONS.x} color={P.muted} size={18} />
           </button>
@@ -448,14 +463,14 @@ function QuoteModal({ onClose, onSave }) {
           marginTop: 14, width: "100%", padding: "14px 0", borderRadius: 13, border: "none",
           background: P.accent, color: P.bg, fontWeight: 700, fontSize: 15, cursor: "pointer",
           letterSpacing: "-0.2px",
-        }}>Save quote</button>
+        }}>{quote ? "Save changes" : "Save quote"}</button>
       </div>
     </div>
   );
 }
 
 // ── Quote card ───────────────────────────────────────────────────────────────
-function QuoteCard({ quote, onDelete }) {
+function QuoteCard({ quote, onEdit, onDelete }) {
   const [copied, setCopied] = useState(false);
 
   const copy = async () => {
@@ -496,6 +511,10 @@ function QuoteCard({ quote, onDelete }) {
           {copied
             ? <Ico d={ICONS.check} color={P.accent} size={16} />
             : <Ico d={ICONS.copy} color={P.mutedLight} size={16} />}
+        </button>
+        <button onClick={onEdit} title="Edit quote" aria-label="Edit quote"
+          style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+          <Ico d={ICONS.pencil} color={P.mutedLight} size={16} />
         </button>
         <button onClick={onDelete} title="Delete quote" aria-label="Delete quote"
           style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
@@ -718,6 +737,7 @@ export default function App() {
   const [reading, setReading] = useState(null);
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [managingCats, setManagingCats] = useState(false);
+  const [editingQuote, setEditingQuote] = useState(null); // quote being edited, or null
 
   // Items live in IndexedDB (see storage.js) — full article HTML would blow
   // through localStorage's ~5MB cap fast. Load once, then persist on change,
@@ -725,7 +745,7 @@ export default function App() {
   useEffect(() => {
     Promise.all([loadItems(), loadCategories(), loadQuotes()]).then(([storedItems, storedCats, storedQuotes]) => {
       setItems(storedItems);
-      if (storedCats) setCats(softenCats(storedCats));
+      if (storedCats) setCats(warmCats(storedCats));
       setQuotes(storedQuotes);
       setLoaded(true);
     });
@@ -758,6 +778,10 @@ export default function App() {
   const save = (item) => { setItems(p => [item, ...p]); setShowAdd(false); setPrefillUrl(""); };
   const del = (id) => { setItems(p => p.filter(i => i.id !== id)); setReading(null); };
   const saveQuote = (q) => { setQuotes(p => [q, ...p]); setShowAdd(false); };
+  const updateQuote = (q) => {
+    setQuotes(p => p.map(x => x.id === q.id ? q : x));
+    setEditingQuote(null);
+  };
   const delQuote = (id) => { setQuotes(p => p.filter(q => q.id !== id)); };
   const toggleRead = (id) => {
     setItems(p => p.map(i => i.id === id ? { ...i, read: !i.read } : i));
@@ -833,7 +857,7 @@ export default function App() {
       }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
           <div>
-            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800, letterSpacing: "-0.5px", color: P.text }}>Later</h1>
+            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800, letterSpacing: "-0.5px", color: P.text }}>Read Later</h1>
             <p style={{ margin: 0, color: P.muted, fontSize: 12, marginTop: 1 }}>
               {view === "quotes"
                 ? `${quotes.length} ${quotes.length === 1 ? "quote" : "quotes"}`
@@ -907,7 +931,9 @@ export default function App() {
           ? (quotes.length === 0
               ? <Empty quotes />
               : quotes.map(q => (
-                  <QuoteCard key={q.id} quote={q} onDelete={() => delQuote(q.id)} />
+                  <QuoteCard key={q.id} quote={q}
+                    onEdit={() => setEditingQuote(q)}
+                    onDelete={() => delQuote(q.id)} />
                 )))
           : (filtered.length === 0
               ? <Empty filtered={cat !== "All" || unreadOnly} />
@@ -936,6 +962,11 @@ export default function App() {
         : <AddModal cats={cats} prefillUrl={prefillUrl}
             onClose={() => { setShowAdd(false); setPrefillUrl(""); }} onSave={save}
             onManage={() => setManagingCats(true)} />
+      )}
+
+      {editingQuote && (
+        <QuoteModal quote={editingQuote}
+          onClose={() => setEditingQuote(null)} onSave={updateQuote} />
       )}
 
       {managingCats && (
