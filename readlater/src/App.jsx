@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import DOMPurify from "dompurify";
-import { loadItems, saveItems } from "./storage";
+import { loadItems, saveItems, loadCategories, saveCategories } from "./storage";
 
 const P = {
   bg: "#0A090E",
@@ -16,11 +16,29 @@ const P = {
   pill: "#1C1826",
 };
 
-const CATEGORIES = ["All", "Tech", "Science", "Business", "Politics", "Culture", "Health", "Other"];
-const CAT_COLORS = {
-  Tech: "#9B6DFF", Science: "#34C78A", Business: "#F5A623",
-  Politics: "#E05A5A", Culture: "#FF7EB3", Health: "#52CCCC", Other: "#6B6478",
-};
+// Categories are user-editable (add/rename/delete) and persisted alongside
+// items. "Other" is the fixed fallback — items whose category gets deleted
+// land there — so it can't be renamed or removed.
+const FALLBACK_CAT = "Other";
+const DEFAULT_CATEGORIES = [
+  { name: "Tech", color: "#9B6DFF" }, { name: "Science", color: "#34C78A" },
+  { name: "Business", color: "#F5A623" }, { name: "Politics", color: "#E05A5A" },
+  { name: "Culture", color: "#FF7EB3" }, { name: "Health", color: "#52CCCC" },
+  { name: FALLBACK_CAT, color: "#6B6478" },
+];
+// Colors handed to new categories, first unused wins.
+const CAT_PALETTE = [
+  "#9B6DFF", "#34C78A", "#F5A623", "#E05A5A", "#FF7EB3", "#52CCCC",
+  "#5A8DE0", "#B8CC52", "#E08A5A", "#C77DFF", "#4AC7A0", "#E0C04A",
+];
+function catColor(cats, name) {
+  const c = cats.find((c) => c.name === name);
+  return c ? c.color : P.muted;
+}
+function nextCatColor(cats) {
+  const used = new Set(cats.map((c) => c.color));
+  return CAT_PALETTE.find((c) => !used.has(c)) || CAT_PALETTE[cats.length % CAT_PALETTE.length];
+}
 
 function timeAgo(iso) {
   const d = Date.now() - new Date(iso).getTime();
@@ -38,32 +56,14 @@ function readTime(text) {
   return Math.max(1, Math.round(text.trim().split(/\s+/).length / 200));
 }
 
-// Calls our own serverless function (api/process.js) instead of the
-// Anthropic API directly — keeps the API key server-side and avoids CORS.
-// Returns null on failure — the AI step is enrichment, not a requirement,
-// so it must never block a save (mirrors extractArticle below).
-async function processWithAI(content, source) {
-  try {
-    const res = await fetch("/api/process", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: content.slice(0, 8000), source: source || "unknown" }),
-    });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  }
-}
-
-// What we save when the AI step is unavailable (no server key, network
-// hiccup, Anthropic outage): a title derived from the content itself.
-function localMeta(content) {
+// Title when extraction has nothing better: hostname for a bare URL,
+// otherwise the first non-empty line of the clipped text.
+function localTitle(content) {
   const line = content.trim().split("\n").map((l) => l.trim()).find(Boolean) || "";
   const title = /^https?:\/\/\S+$/i.test(line)
     ? getDomain(line)
     : line.replace(/\s+/g, " ").slice(0, 80);
-  return { title: title || "Untitled", category: "Other", summary: "" };
+  return title || "Untitled";
 }
 
 // Fetches + extracts the readable article server-side (api/extract.js).
@@ -78,7 +78,9 @@ async function extractArticle(url) {
     });
     if (!res.ok) return null;
     const article = await res.json();
-    return article.textContent ? article : null;
+    // A metadata-only result (JS-rendered site, paywall) still carries the
+    // real title + description — worth keeping even without full text.
+    return (article.textContent || article.title) ? article : null;
   } catch {
     return null;
   }
@@ -105,6 +107,7 @@ const ICONS = {
   eye: ["M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z", "M12 9a3 3 0 100 6 3 3 0 000-6z"],
   share: "M4 12v8a2 2 0 002 2h12a2 2 0 002-2v-8M16 6l-4-4-4 4M12 2v13",
   grid: ["M3 3h7v7H3z", "M14 3h7v7h-7z", "M14 14h7v7h-7z", "M3 14h7v7H3z"],
+  pencil: ["M17 3a2.83 2.83 0 014 4L7.5 20.5 2 22l1.5-5.5L17 3z"],
 };
 
 // ── Spinner ───────────────────────────────────────────────────────────────────
@@ -116,12 +119,167 @@ function Spin() {
   }} />;
 }
 
+// ── Category picker ──────────────────────────────────────────────────────────
+// Shared by the save sheet, the reader, and the list cards: one pill per
+// category, tinted with its color. `onManage` (optional) adds an "Edit" pill
+// that opens the category manager.
+function CategoryPicker({ cats, value, onPick, onManage }) {
+  return (
+    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+      {cats.map(({ name, color }) => {
+        const active = value === name;
+        return (
+          <button key={name} onClick={() => onPick(name)} style={{
+            background: active ? color + "26" : P.pill,
+            border: `1px solid ${active ? color : P.border}`,
+            color: active ? color : P.mutedLight,
+            borderRadius: 20, padding: "6px 13px", fontSize: 12, fontWeight: 600,
+            cursor: "pointer", whiteSpace: "nowrap", letterSpacing: "-0.1px",
+          }}>{name}</button>
+        );
+      })}
+      {onManage && (
+        <button onClick={onManage} title="Edit categories" style={{
+          background: "transparent", border: `1px dashed ${P.border}`,
+          color: P.muted, borderRadius: 20, padding: "6px 13px",
+          fontSize: 12, fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap",
+        }}>Edit ✎</button>
+      )}
+    </div>
+  );
+}
+
+// ── Category manager ─────────────────────────────────────────────────────────
+// Rename or delete existing categories, add new ones. "Other" is the fallback
+// bucket and stays fixed; deleting a category moves its items there.
+function CategoryManager({ cats, counts, onAdd, onRename, onDelete, onClose }) {
+  const [newName, setNewName] = useState("");
+  const [editing, setEditing] = useState(null); // category name being renamed
+  const [draft, setDraft] = useState("");
+  const [err, setErr] = useState("");
+
+  const validate = (name, ignore) => {
+    const n = name.trim().replace(/\s+/g, " ");
+    if (!n) return { error: "Name can't be empty." };
+    if (n.length > 24) return { error: "Keep it under 24 characters." };
+    if (n.toLowerCase() === "all") return { error: `"All" is reserved for the filter bar.` };
+    if (cats.some((c) => c.name !== ignore && c.name.toLowerCase() === n.toLowerCase()))
+      return { error: `"${n}" already exists.` };
+    return { name: n };
+  };
+
+  const add = () => {
+    const v = validate(newName);
+    if (v.error) { setErr(v.error); return; }
+    onAdd(v.name);
+    setNewName(""); setErr("");
+  };
+
+  const rename = () => {
+    if (draft.trim() === editing) { setEditing(null); setErr(""); return; }
+    const v = validate(draft, editing);
+    if (v.error) { setErr(v.error); return; }
+    onRename(editing, v.name);
+    setEditing(null); setErr("");
+  };
+
+  const inp = {
+    flex: 1, background: P.bg, border: `1px solid ${P.border}`, borderRadius: 8,
+    padding: "8px 10px", color: P.text, fontSize: 14, fontFamily: "inherit",
+    minWidth: 0, boxSizing: "border-box",
+  };
+  const iconBtn = { background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 };
+
+  return (
+    <div style={{
+      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 120,
+      display: "flex", flexDirection: "column", justifyContent: "flex-end",
+    }}>
+      <div style={{
+        background: P.surface, borderRadius: "22px 22px 0 0",
+        padding: "22px 20px 44px", maxHeight: "80vh", overflowY: "auto",
+      }}>
+        <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 20px" }} />
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+          <span style={{ color: P.text, fontWeight: 700, fontSize: 17, letterSpacing: "-0.3px" }}>Categories</span>
+          <button onClick={onClose} aria-label="Close categories" style={iconBtn}>
+            <Ico d={ICONS.x} color={P.muted} size={18} />
+          </button>
+        </div>
+
+        {cats.map(({ name, color }) => {
+          const n = counts[name] || 0;
+          const fixed = name === FALLBACK_CAT;
+          return (
+            <div key={name} style={{
+              display: "flex", alignItems: "center", gap: 10, padding: "10px 2px",
+              borderBottom: `1px solid ${P.border}`,
+            }}>
+              <span style={{ width: 10, height: 10, borderRadius: 5, background: color, flexShrink: 0 }} />
+              {editing === name ? (
+                <>
+                  <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && rename()} style={inp} />
+                  <button onClick={rename} style={iconBtn} title="Save name">
+                    <Ico d={ICONS.check} color={P.accent} size={18} />
+                  </button>
+                  <button onClick={() => { setEditing(null); setErr(""); }} style={iconBtn} title="Cancel">
+                    <Ico d={ICONS.x} color={P.muted} size={16} />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span style={{ color: P.text, fontSize: 14, fontWeight: 600, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {name}
+                    <span style={{ color: P.muted, fontWeight: 400, marginLeft: 8, fontSize: 12 }}>
+                      {n > 0 ? `${n} saved` : ""}
+                    </span>
+                  </span>
+                  {fixed ? (
+                    <span style={{ color: P.muted, fontSize: 11 }}>default</span>
+                  ) : (
+                    <>
+                      <button onClick={() => { setEditing(name); setDraft(name); setErr(""); }} style={iconBtn} title="Rename">
+                        <Ico d={ICONS.pencil} color={P.mutedLight} size={16} />
+                      </button>
+                      <button onClick={() => onDelete(name)} style={iconBtn}
+                        title={n > 0 ? `Delete (${n} items move to ${FALLBACK_CAT})` : "Delete"}>
+                        <Ico d={ICONS.trash} color="#C0524A" size={16} />
+                      </button>
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+          );
+        })}
+
+        <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+          <input value={newName} onChange={(e) => setNewName(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && add()}
+            placeholder="New category…" style={inp} />
+          <button onClick={add} style={{
+            background: P.accent, border: "none", color: "#fff", borderRadius: 8,
+            padding: "8px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer", flexShrink: 0,
+          }}>Add</button>
+        </div>
+
+        {err && <p style={{ color: "#E05A5A", fontSize: 13, margin: "10px 0 0" }}>{err}</p>}
+        <p style={{ color: P.muted, fontSize: 12, margin: "12px 0 0", lineHeight: 1.5 }}>
+          Deleting a category moves its articles to {FALLBACK_CAT}. Renaming updates them.
+        </p>
+      </div>
+    </div>
+  );
+}
+
 // ── Add Modal ────────────────────────────────────────────────────────────────
-function AddModal({ onClose, onSave, prefillUrl = "" }) {
+function AddModal({ cats, onManage, onClose, onSave, prefillUrl = "" }) {
   const [tab, setTab] = useState("url");
   const [url, setUrl] = useState(prefillUrl);
   const [text, setText] = useState("");
   const [source, setSource] = useState("");
+  const [category, setCategory] = useState(FALLBACK_CAT);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
 
@@ -132,28 +290,29 @@ function AddModal({ onClose, onSave, prefillUrl = "" }) {
     try {
       const src = tab === "url" ? url : (source || "Clipped text");
 
-      // URL saves: pull the actual article first, then let the AI work on
-      // real text instead of a bare URL string. Extraction failing is fine —
-      // we still save the link, just without full text.
+      // URL saves: pull the article server-side with Readability — that's
+      // where the title, byline, full text, and excerpt come from. No AI
+      // anywhere in this path. Extraction failing is fine — we still save
+      // the link, just without full text.
       const article = tab === "url" ? await extractArticle(url.trim()) : null;
-      const aiInput = article ? article.textContent : content;
-      const meta = (await processWithAI(aiInput, src)) || localMeta(aiInput);
 
       onSave({
         id: (Date.now() + Math.random()).toString(36),
         raw: tab === "url" ? "" : content,
         url: tab === "url" ? url.trim() : "",
         source: src,
-        title: (article && article.title) || meta.title || "Untitled",
+        title: (article && article.title) || localTitle(content),
         byline: (article && article.byline) || "",
         siteName: (article && article.siteName) || "",
         content: (article && article.content) || "",
-        category: meta.category || "Other",
-        summary: meta.summary || (article && article.excerpt) || "",
+        // The picked category may have been renamed/deleted via the manager
+        // while this sheet was open — fall back rather than save a ghost.
+        category: cats.some(c => c.name === category) ? category : FALLBACK_CAT,
+        summary: (article && article.excerpt) || "",
         savedAt: new Date().toISOString(),
         read: false,
-        readTime: readTime(article ? article.textContent : content),
-        extracted: !!article,
+        readTime: readTime((article && article.textContent) || content),
+        extracted: !!(article && article.content),
       });
     } catch {
       setErr("Couldn't process — try again.");
@@ -176,7 +335,7 @@ function AddModal({ onClose, onSave, prefillUrl = "" }) {
         <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 20px" }} />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}>
           <span style={{ color: P.text, fontWeight: 700, fontSize: 17, letterSpacing: "-0.3px" }}>Save for later</span>
-          <button onClick={onClose} style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+          <button onClick={onClose} aria-label="Close" style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
             <Ico d={ICONS.x} color={P.muted} size={18} />
           </button>
         </div>
@@ -202,6 +361,12 @@ function AddModal({ onClose, onSave, prefillUrl = "" }) {
             </>
         }
 
+        <p style={{
+          color: P.muted, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em",
+          textTransform: "uppercase", margin: "16px 0 8px",
+        }}>Category</p>
+        <CategoryPicker cats={cats} value={category} onPick={setCategory} onManage={onManage} />
+
         {err && <p style={{ color: "#E05A5A", fontSize: 13, margin: "8px 0 0" }}>{err}</p>}
 
         <button onClick={save} disabled={loading} style={{
@@ -211,7 +376,7 @@ function AddModal({ onClose, onSave, prefillUrl = "" }) {
           display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
           letterSpacing: "-0.2px",
         }}>
-          {loading ? <><Spin /> Processing…</> : "Save & categorize"}
+          {loading ? <><Spin /> {tab === "url" ? "Extracting…" : "Saving…"}</> : "Save"}
         </button>
       </div>
     </div>
@@ -219,9 +384,10 @@ function AddModal({ onClose, onSave, prefillUrl = "" }) {
 }
 
 // ── Reader ────────────────────────────────────────────────────────────────────
-function Reader({ item, onClose, onToggleRead, onDelete }) {
-  const cc = CAT_COLORS[item.category] || P.muted;
+function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, onManage }) {
+  const cc = catColor(cats, item.category);
   const [copied, setCopied] = useState(false);
+  const [pickingCat, setPickingCat] = useState(false);
 
   const handleShare = async () => {
     if (navigator.share) {
@@ -256,14 +422,24 @@ function Reader({ item, onClose, onToggleRead, onDelete }) {
 
       <div style={{ padding: "26px 20px 64px", maxWidth: 640, margin: "0 auto" }}>
         <div style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 14, flexWrap: "wrap" }}>
-          <span style={{
+          <button onClick={() => setPickingCat(v => !v)} title="Change category" style={{
             background: cc + "1A", color: cc, borderRadius: 4, padding: "3px 8px",
-            fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", textTransform: "uppercase"
+            fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", textTransform: "uppercase",
+            border: `1px solid ${pickingCat ? cc : "transparent"}`, cursor: "pointer",
+            display: "flex", alignItems: "center", gap: 4,
           }}>
             {item.category}
-          </span>
+            <span style={{ fontSize: 9, opacity: 0.7 }}>{pickingCat ? "▲" : "▼"}</span>
+          </button>
           {item.source && <span style={{ color: P.muted, fontSize: 13 }}>{getDomain(item.source)}</span>}
         </div>
+
+        {pickingCat && (
+          <div style={{ marginBottom: 16 }}>
+            <CategoryPicker cats={cats} value={item.category}
+              onPick={(c) => { onSetCategory(c); setPickingCat(false); }} onManage={onManage} />
+          </div>
+        )}
 
         <h1 style={{ color: P.text, fontSize: 24, fontWeight: 800, lineHeight: 1.25, letterSpacing: "-0.3px", margin: "0 0 12px" }}>
           {item.title}
@@ -324,8 +500,11 @@ function Reader({ item, onClose, onToggleRead, onDelete }) {
 }
 
 // ── Card ──────────────────────────────────────────────────────────────────────
-function Card({ item, onClick }) {
-  const cc = CAT_COLORS[item.category] || P.muted;
+// The category pill is tappable: recategorize straight from the list without
+// opening the reader.
+function Card({ item, cats, onClick, onSetCategory }) {
+  const cc = catColor(cats, item.category);
+  const [picking, setPicking] = useState(false);
   return (
     <div onClick={onClick} style={{
       background: P.card, borderRadius: 14, padding: "15px 16px", marginBottom: 10,
@@ -333,12 +512,17 @@ function Card({ item, onClick }) {
       transition: "opacity 0.15s",
     }}>
       <div style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 7, flexWrap: "wrap" }}>
-        <span style={{
-          background: cc + "1A", color: cc, borderRadius: 4, padding: "2px 7px",
-          fontSize: 10, fontWeight: 700, letterSpacing: "0.07em", textTransform: "uppercase", whiteSpace: "nowrap"
-        }}>
+        <button title="Change category"
+          onClick={(e) => { e.stopPropagation(); setPicking(v => !v); }}
+          style={{
+            background: cc + "1A", color: cc, borderRadius: 4, padding: "2px 7px",
+            fontSize: 10, fontWeight: 700, letterSpacing: "0.07em", textTransform: "uppercase",
+            whiteSpace: "nowrap", border: `1px solid ${picking ? cc : "transparent"}`,
+            cursor: "pointer", display: "flex", alignItems: "center", gap: 3,
+          }}>
           {item.category}
-        </span>
+          <span style={{ fontSize: 8, opacity: 0.7 }}>{picking ? "▲" : "▼"}</span>
+        </button>
         {item.source &&
           <span style={{ color: P.muted, fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 140 }}>
             {getDomain(item.source)}
@@ -346,6 +530,13 @@ function Card({ item, onClick }) {
         }
         {item.read && <span style={{ color: P.accent, fontSize: 11, marginLeft: "auto", opacity: 0.8 }}>read</span>}
       </div>
+
+      {picking && (
+        <div onClick={(e) => e.stopPropagation()} style={{ marginBottom: 10 }}>
+          <CategoryPicker cats={cats} value={item.category}
+            onPick={(c) => { onSetCategory(c); setPicking(false); }} />
+        </div>
+      )}
 
       <p style={{
         color: P.text, fontWeight: 700, fontSize: 15, margin: "0 0 5px",
@@ -392,23 +583,33 @@ function Empty({ filtered }) {
 // ── App ───────────────────────────────────────────────────────────────────────
 export default function App() {
   const [items, setItems] = useState([]);
+  const [cats, setCats] = useState(DEFAULT_CATEGORIES);
   const [loaded, setLoaded] = useState(false);
   const [cat, setCat] = useState("All");
   const [showAdd, setShowAdd] = useState(false);
   const [prefillUrl, setPrefillUrl] = useState("");
   const [reading, setReading] = useState(null);
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const [managingCats, setManagingCats] = useState(false);
 
   // Items live in IndexedDB (see storage.js) — full article HTML would blow
   // through localStorage's ~5MB cap fast. Load once, then persist on change,
   // but never before the initial load has finished (it would wipe the store).
   useEffect(() => {
-    loadItems().then(stored => { setItems(stored); setLoaded(true); });
+    Promise.all([loadItems(), loadCategories()]).then(([storedItems, storedCats]) => {
+      setItems(storedItems);
+      if (storedCats) setCats(storedCats);
+      setLoaded(true);
+    });
   }, []);
 
   useEffect(() => {
     if (loaded) saveItems(items);
   }, [items, loaded]);
+
+  useEffect(() => {
+    if (loaded) saveCategories(cats);
+  }, [cats, loaded]);
 
   // Check URL params for share target (when installed as PWA)
   useEffect(() => {
@@ -426,6 +627,31 @@ export default function App() {
   const toggleRead = (id) => {
     setItems(p => p.map(i => i.id === id ? { ...i, read: !i.read } : i));
   };
+  const setItemCategory = (id, category) => {
+    setItems(p => p.map(i => i.id === id ? { ...i, category } : i));
+  };
+
+  const addCategory = (name) => {
+    // Keep "Other" last — it's the fallback bucket, reads better at the end.
+    setCats(p => {
+      const rest = p.filter(c => c.name !== FALLBACK_CAT);
+      const other = p.find(c => c.name === FALLBACK_CAT);
+      return [...rest, { name, color: nextCatColor(p) }, ...(other ? [other] : [])];
+    });
+  };
+  const renameCategory = (from, to) => {
+    setCats(p => p.map(c => c.name === from ? { ...c, name: to } : c));
+    setItems(p => p.map(i => i.category === from ? { ...i, category: to } : i));
+    if (cat === from) setCat(to);
+  };
+  const deleteCategory = (name) => {
+    setCats(p => p.filter(c => c.name !== name));
+    setItems(p => p.map(i => i.category === name ? { ...i, category: FALLBACK_CAT } : i));
+    if (cat === name) setCat("All");
+  };
+
+  const catCounts = {};
+  for (const i of items) catCounts[i.category] = (catCounts[i.category] || 0) + 1;
 
   const filtered = items.filter(i => {
     const cm = cat === "All" || i.category === cat;
@@ -486,7 +712,7 @@ export default function App() {
             }}>
               <Ico d={ICONS.eye} color={unreadOnly ? P.accent : P.muted} size={14} />
             </button>
-            <button onClick={() => { setPrefillUrl(""); setShowAdd(true); }} style={{
+            <button onClick={() => { setPrefillUrl(""); setShowAdd(true); }} aria-label="Add" style={{
               background: P.accent, border: "none", color: "#fff",
               borderRadius: 11, width: 36, height: 36, cursor: "pointer",
               display: "flex", alignItems: "center", justifyContent: "center",
@@ -498,8 +724,8 @@ export default function App() {
 
         {/* Category pills */}
         <div style={{ display: "flex", gap: 5, overflowX: "auto", scrollbarWidth: "none", paddingBottom: 2 }}>
-          {CATEGORIES.map(c => {
-            const n = c === "All" ? items.length : items.filter(i => i.category === c).length;
+          {["All", ...cats.map(c => c.name)].map(c => {
+            const n = c === "All" ? items.length : (catCounts[c] || 0);
             if (c !== "All" && n === 0) return null;
             const active = cat === c;
             return (
@@ -523,7 +749,9 @@ export default function App() {
         {filtered.length === 0
           ? <Empty filtered={cat !== "All" || unreadOnly} />
           : filtered.map(item => (
-              <Card key={item.id} item={item} onClick={() => setReading(item.id)} />
+              <Card key={item.id} item={item} cats={cats}
+                onClick={() => setReading(item.id)}
+                onSetCategory={(c) => setItemCategory(item.id, c)} />
             ))
         }
       </div>
@@ -531,14 +759,25 @@ export default function App() {
       {readingItem && (
         <Reader
           item={readingItem}
+          cats={cats}
           onClose={() => setReading(null)}
           onToggleRead={() => toggleRead(readingItem.id)}
           onDelete={() => del(readingItem.id)}
+          onSetCategory={(c) => setItemCategory(readingItem.id, c)}
+          onManage={() => setManagingCats(true)}
         />
       )}
 
       {showAdd && (
-        <AddModal prefillUrl={prefillUrl} onClose={() => { setShowAdd(false); setPrefillUrl(""); }} onSave={save} />
+        <AddModal cats={cats} prefillUrl={prefillUrl}
+          onClose={() => { setShowAdd(false); setPrefillUrl(""); }} onSave={save}
+          onManage={() => setManagingCats(true)} />
+      )}
+
+      {managingCats && (
+        <CategoryManager cats={cats} counts={catCounts}
+          onAdd={addCategory} onRename={renameCategory} onDelete={deleteCategory}
+          onClose={() => setManagingCats(false)} />
       )}
     </div>
   );

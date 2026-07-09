@@ -62,3 +62,27 @@ export async function saveItems(items) {
     try { localStorage.setItem(LEGACY_LS_KEY, JSON.stringify(items)); } catch { /* storage unavailable */ }
   }
 }
+
+// Custom categories: array of {name, color}. Null means "never customized" —
+// the app seeds its defaults.
+const CATS_KEY = "rl_categories";
+
+export async function loadCategories() {
+  try {
+    const cats = await idbGet(CATS_KEY);
+    if (Array.isArray(cats)) return cats;
+  } catch { /* fall through */ }
+  try {
+    const raw = localStorage.getItem(CATS_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch { /* storage unavailable */ }
+  return null;
+}
+
+export async function saveCategories(cats) {
+  try {
+    await idbSet(CATS_KEY, cats);
+  } catch {
+    try { localStorage.setItem(CATS_KEY, JSON.stringify(cats)); } catch { /* storage unavailable */ }
+  }
+}
