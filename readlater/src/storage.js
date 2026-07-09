@@ -154,6 +154,27 @@ export async function loadLegacySiteTags() {
   return null;
 }
 
+// Generic key/value access for small app metadata — currently the sync
+// engine's bookkeeping (fingerprints + last-pull cursor).
+export async function loadKV(key) {
+  try {
+    const v = await idbGet(key);
+    if (v !== undefined) return v;
+  } catch { /* fall through */ }
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+
+export async function saveKV(key, value) {
+  try {
+    await idbSet(key, value);
+  } catch {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage unavailable */ }
+  }
+}
+
 // Custom categories: array of {name, color}. Null means "never customized" —
 // the app seeds its defaults.
 const CATS_KEY = "rl_categories";

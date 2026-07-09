@@ -51,11 +51,19 @@ shell, and articles stored locally in IndexedDB.
   note, no extraction or categories. Leave the name blank and the page's
   real title is fetched for you (fallback: the domain); tapping a card
   opens the URL, with copy/edit/delete on each card.
-- **Website tags** — tag websites (Interesting, Useful, Fun, Weird,
-  Useless out of the box — fully editable) and filter the Websites tab
-  by tag. Tags are multi-select: a site can be several things at once.
-  Tag from the save/edit sheet or straight from a card via the tag
-  icon; renames follow through to tagged sites, deletes just untag.
+- **Website categories** — websites categorize exactly like articles:
+  one category per site (Interesting, Useful, Fun, Weird, Useless out
+  of the box, plus the fixed "Other" fallback — fully editable), an
+  always-visible filter bar with counts, and quick-repick from any card.
+- **Accounts + cross-device sync (optional)** — sign in with your email
+  (magic link, or the 6-digit code from the same email; no password)
+  and everything — articles, quotes, websites, links, categories —
+  syncs to your Supabase account and follows you across devices. On
+  first login, whatever is already saved on the device imports into the
+  account automatically. Deletes propagate (tombstones), edits merge
+  per item, and the device you're actively using wins conflicts. With
+  no Supabase keys configured the app is exactly the local-only app it
+  always was.
 - Read/unread, category filters, reader view, share/copy.
 
 ## Project structure
@@ -72,7 +80,12 @@ shell, and articles stored locally in IndexedDB.
 ├── src/
 │   ├── App.jsx         # The app
 │   ├── storage.js      # IndexedDB persistence (migrates from localStorage)
+│   ├── supabase.js     # Supabase client (inert without the env vars)
+│   ├── sync.js         # Pull/merge/push sync engine (per-item, tombstoned deletes)
 │   └── main.jsx        # React entry point + SW registration
+├── supabase/
+│   ├── schema.sql      # The rl_sync table + RLS — run once in the SQL editor
+│   └── SETUP.md        # 5-minute checklist to turn accounts on
 ├── index.html
 ├── package.json
 └── vite.config.js
@@ -107,16 +120,22 @@ production builds, so it never fights hot reload.)
 1. Import the repo at https://vercel.com/new.
 2. **Set the Root Directory to `readlater/`** (this app lives in a
    subfolder of the repo). Framework preset: Vite (auto-detected).
-3. No environment variables needed — skip that section entirely.
+3. Environment variables — only if you want accounts + sync (see
+   `supabase/SETUP.md`): `VITE_SUPABASE_URL` and
+   `VITE_SUPABASE_PUBLISHABLE_KEY`. Leave them out and the app runs
+   local-only, no login.
 4. Deploy. `api/extract.js` is picked up automatically as a serverless
    function.
 
 ## Notes
 
 - Articles are stored in **IndexedDB**, per-browser (existing
-  localStorage items migrate automatically on first load). There's no
-  backend database yet, so saved items won't sync across devices —
-  that's the next big architecture decision (Phase 2).
+  localStorage items migrate automatically on first load). The local
+  store is always the working copy — sync (when configured) mirrors it
+  to Supabase in the background, so the app never waits on the network.
+- The Supabase **publishable key is safe for browsers** (that's its
+  job); data access is enforced by row-level security, not by hiding
+  the key. It still lives in env vars, never in git.
 - Article HTML is sanitized client-side with DOMPurify before rendering.
 - `api/extract.js` refuses non-http(s) URLs and private/localhost
   addresses (basic SSRF guard).
