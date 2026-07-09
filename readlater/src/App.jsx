@@ -38,32 +38,14 @@ function readTime(text) {
   return Math.max(1, Math.round(text.trim().split(/\s+/).length / 200));
 }
 
-// Calls our own serverless function (api/process.js) instead of the
-// Anthropic API directly — keeps the API key server-side and avoids CORS.
-// Returns null on failure — the AI step is enrichment, not a requirement,
-// so it must never block a save (mirrors extractArticle below).
-async function processWithAI(content, source) {
-  try {
-    const res = await fetch("/api/process", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: content.slice(0, 8000), source: source || "unknown" }),
-    });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  }
-}
-
-// What we save when the AI step is unavailable (no server key, network
-// hiccup, Anthropic outage): a title derived from the content itself.
-function localMeta(content) {
+// Title when extraction has nothing better: hostname for a bare URL,
+// otherwise the first non-empty line of the clipped text.
+function localTitle(content) {
   const line = content.trim().split("\n").map((l) => l.trim()).find(Boolean) || "";
   const title = /^https?:\/\/\S+$/i.test(line)
     ? getDomain(line)
     : line.replace(/\s+/g, " ").slice(0, 80);
-  return { title: title || "Untitled", category: "Other", summary: "" };
+  return title || "Untitled";
 }
 
 // Fetches + extracts the readable article server-side (api/extract.js).
@@ -116,12 +98,36 @@ function Spin() {
   }} />;
 }
 
+// ── Category picker ──────────────────────────────────────────────────────────
+// Shared by the save sheet and the reader: one pill per real category
+// (everything except the "All" filter), tinted with its category color.
+function CategoryPicker({ value, onPick }) {
+  return (
+    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+      {CATEGORIES.filter(c => c !== "All").map(c => {
+        const cc = CAT_COLORS[c] || P.muted;
+        const active = value === c;
+        return (
+          <button key={c} onClick={() => onPick(c)} style={{
+            background: active ? cc + "26" : P.pill,
+            border: `1px solid ${active ? cc : P.border}`,
+            color: active ? cc : P.mutedLight,
+            borderRadius: 20, padding: "6px 13px", fontSize: 12, fontWeight: 600,
+            cursor: "pointer", whiteSpace: "nowrap", letterSpacing: "-0.1px",
+          }}>{c}</button>
+        );
+      })}
+    </div>
+  );
+}
+
 // ── Add Modal ────────────────────────────────────────────────────────────────
 function AddModal({ onClose, onSave, prefillUrl = "" }) {
   const [tab, setTab] = useState("url");
   const [url, setUrl] = useState(prefillUrl);
   const [text, setText] = useState("");
   const [source, setSource] = useState("");
+  const [category, setCategory] = useState("Other");
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
 
@@ -132,24 +138,23 @@ function AddModal({ onClose, onSave, prefillUrl = "" }) {
     try {
       const src = tab === "url" ? url : (source || "Clipped text");
 
-      // URL saves: pull the actual article first, then let the AI work on
-      // real text instead of a bare URL string. Extraction failing is fine —
-      // we still save the link, just without full text.
+      // URL saves: pull the article server-side with Readability — that's
+      // where the title, byline, full text, and excerpt come from. No AI
+      // anywhere in this path. Extraction failing is fine — we still save
+      // the link, just without full text.
       const article = tab === "url" ? await extractArticle(url.trim()) : null;
-      const aiInput = article ? article.textContent : content;
-      const meta = (await processWithAI(aiInput, src)) || localMeta(aiInput);
 
       onSave({
         id: (Date.now() + Math.random()).toString(36),
         raw: tab === "url" ? "" : content,
         url: tab === "url" ? url.trim() : "",
         source: src,
-        title: (article && article.title) || meta.title || "Untitled",
+        title: (article && article.title) || localTitle(content),
         byline: (article && article.byline) || "",
         siteName: (article && article.siteName) || "",
         content: (article && article.content) || "",
-        category: meta.category || "Other",
-        summary: meta.summary || (article && article.excerpt) || "",
+        category,
+        summary: (article && article.excerpt) || "",
         savedAt: new Date().toISOString(),
         read: false,
         readTime: readTime(article ? article.textContent : content),
@@ -202,6 +207,12 @@ function AddModal({ onClose, onSave, prefillUrl = "" }) {
             </>
         }
 
+        <p style={{
+          color: P.muted, fontSize: 11, fontWeight: 700, letterSpacing: "0.07em",
+          textTransform: "uppercase", margin: "16px 0 8px",
+        }}>Category</p>
+        <CategoryPicker value={category} onPick={setCategory} />
+
         {err && <p style={{ color: "#E05A5A", fontSize: 13, margin: "8px 0 0" }}>{err}</p>}
 
         <button onClick={save} disabled={loading} style={{
@@ -211,7 +222,7 @@ function AddModal({ onClose, onSave, prefillUrl = "" }) {
           display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
           letterSpacing: "-0.2px",
         }}>
-          {loading ? <><Spin /> Processing…</> : "Save & categorize"}
+          {loading ? <><Spin /> {tab === "url" ? "Extracting…" : "Saving…"}</> : "Save"}
         </button>
       </div>
     </div>
@@ -219,9 +230,10 @@ function AddModal({ onClose, onSave, prefillUrl = "" }) {
 }
 
 // ── Reader ────────────────────────────────────────────────────────────────────
-function Reader({ item, onClose, onToggleRead, onDelete }) {
+function Reader({ item, onClose, onToggleRead, onDelete, onSetCategory }) {
   const cc = CAT_COLORS[item.category] || P.muted;
   const [copied, setCopied] = useState(false);
+  const [pickingCat, setPickingCat] = useState(false);
 
   const handleShare = async () => {
     if (navigator.share) {
@@ -256,14 +268,23 @@ function Reader({ item, onClose, onToggleRead, onDelete }) {
 
       <div style={{ padding: "26px 20px 64px", maxWidth: 640, margin: "0 auto" }}>
         <div style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 14, flexWrap: "wrap" }}>
-          <span style={{
+          <button onClick={() => setPickingCat(v => !v)} title="Change category" style={{
             background: cc + "1A", color: cc, borderRadius: 4, padding: "3px 8px",
-            fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", textTransform: "uppercase"
+            fontSize: 11, fontWeight: 700, letterSpacing: "0.07em", textTransform: "uppercase",
+            border: `1px solid ${pickingCat ? cc : "transparent"}`, cursor: "pointer",
+            display: "flex", alignItems: "center", gap: 4,
           }}>
             {item.category}
-          </span>
+            <span style={{ fontSize: 9, opacity: 0.7 }}>{pickingCat ? "▲" : "▼"}</span>
+          </button>
           {item.source && <span style={{ color: P.muted, fontSize: 13 }}>{getDomain(item.source)}</span>}
         </div>
+
+        {pickingCat && (
+          <div style={{ marginBottom: 16 }}>
+            <CategoryPicker value={item.category} onPick={(c) => { onSetCategory(c); setPickingCat(false); }} />
+          </div>
+        )}
 
         <h1 style={{ color: P.text, fontSize: 24, fontWeight: 800, lineHeight: 1.25, letterSpacing: "-0.3px", margin: "0 0 12px" }}>
           {item.title}
@@ -426,6 +447,9 @@ export default function App() {
   const toggleRead = (id) => {
     setItems(p => p.map(i => i.id === id ? { ...i, read: !i.read } : i));
   };
+  const setItemCategory = (id, category) => {
+    setItems(p => p.map(i => i.id === id ? { ...i, category } : i));
+  };
 
   const filtered = items.filter(i => {
     const cm = cat === "All" || i.category === cat;
@@ -534,6 +558,7 @@ export default function App() {
           onClose={() => setReading(null)}
           onToggleRead={() => toggleRead(readingItem.id)}
           onDelete={() => del(readingItem.id)}
+          onSetCategory={(c) => setItemCategory(readingItem.id, c)}
         />
       )}
 

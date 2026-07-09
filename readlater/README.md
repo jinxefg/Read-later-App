@@ -1,19 +1,21 @@
 # Later — read-it-later app
 
 A Pocket-style read-later app: save a URL and the app pulls the **full
-article text** (Mozilla Readability, the Firefox Reader View engine),
-then Claude titles, categorizes, and summarizes it. Installable as a PWA
-with share-target support, offline-capable app shell, and articles
-stored locally in IndexedDB.
+article text and title** (Mozilla Readability, the Firefox Reader View
+engine — pure code, no AI), and you pick the category yourself.
+Installable as a PWA with share-target support, offline-capable app
+shell, and articles stored locally in IndexedDB.
 
 ## Features
 
-- **Full article extraction** — save a URL and read the clean,
-  distraction-free article inside the app (`api/extract.js`). If a page
+- **Full article extraction, no AI** — save a URL and Readability pulls
+  the title, byline, excerpt, and clean article HTML server-side
+  (`api/extract.js`); read it distraction-free inside the app. If a page
   can't be extracted (paywall, JS-only rendering), the link still saves
-  with an AI summary and an "Open original" button.
-- **AI processing** — Claude generates title, category, and a 2–3
-  sentence summary from the real article text (`api/process.js`).
+  with an "Open original" button.
+- **Manual categorization** — pick the category on the save sheet
+  (defaults to "Other"), and change it any time by tapping the category
+  pill in the reader.
 - **Installable PWA** — add to home screen on Android/iOS. On Android
   the app registers as a **share target**: share a link from any app →
   "Later" → it lands in the save sheet. (iOS Safari doesn't support the
@@ -30,7 +32,7 @@ stored locally in IndexedDB.
 .
 ├── api/
 │   ├── extract.js      # Serverless fn — fetches a URL, extracts the article (Readability)
-│   └── process.js      # Serverless fn — calls Anthropic, keeps the key secret
+│   └── process.js      # Serverless fn — optional AI titles/summaries; NOT called by the app right now
 ├── public/
 │   ├── manifest.webmanifest  # PWA manifest incl. share_target
 │   ├── sw.js                 # Service worker (offline app shell)
@@ -58,16 +60,10 @@ npm install -g vercel   # one-time
 vercel dev
 ```
 
-If you want the AI features (auto title / category / summary), create a
-`.env` file with a real key — this is optional:
-
-```
-ANTHROPIC_API_KEY=sk-ant-...
-```
-
-Without a key everything still works: articles are extracted and saved
-with their real title; the app just skips the AI category + summary
-(items land in "Other" with no summary).
+No API key is needed: extraction and titles come from Readability, and
+categories are picked manually. (`api/process.js` — the optional
+AI title/category/summary function — still exists but the app doesn't
+call it; wiring it back up as an opt-in enhancement is a future choice.)
 
 (If you just run `npm run dev` with plain Vite, the page loads but
 saving will fail, since `/api/*` isn't served — `vercel dev` is what
@@ -79,12 +75,9 @@ production builds, so it never fights hot reload.)
 1. Import the repo at https://vercel.com/new.
 2. **Set the Root Directory to `readlater/`** (this app lives in a
    subfolder of the repo). Framework preset: Vite (auto-detected).
-3. *(Optional)* In **Project Settings → Environment Variables**, add:
-   - `ANTHROPIC_API_KEY` = your key from https://console.anthropic.com
-   - Skipping this disables only the AI title/category/summary step —
-     saving and reading work fine without it.
-4. Deploy. `api/extract.js` and `api/process.js` are picked up
-   automatically as serverless functions.
+3. No environment variables needed — skip that section entirely.
+4. Deploy. `api/extract.js` is picked up automatically as a serverless
+   function.
 
 ## Notes
 
