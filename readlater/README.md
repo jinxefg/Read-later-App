@@ -39,6 +39,18 @@ shell, and articles stored locally in IndexedDB.
   who it's by (no URL, no category). Stored separately from articles,
   with one-tap copy formatted as `“quote” — author`, edit-in-place,
   and delete.
+- **Two-tier archive** — clear read articles out of the main list
+  without losing them. Archive to **History** (done with it, kept as a
+  record) or **Revisit** (might come back to it) from any card or the
+  reader; browse the archive via the box icon next to the filters, with
+  Revisit/History filters and one-tap restore. Archiving marks the
+  article read; archived items keep their category and don't count
+  toward unread/saved totals.
+- **Websites & Links** — two more tabs alongside Articles and Quotes,
+  each its own separate store. Plain bookmarks: URL + name + optional
+  note, no extraction or categories. Leave the name blank and the page's
+  real title is fetched for you (fallback: the domain); tapping a card
+  opens the URL, with copy/edit/delete on each card.
 - Read/unread, category filters, reader view, share/copy.
 
 ## Project structure
