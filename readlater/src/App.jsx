@@ -1,19 +1,22 @@
 import { useState, useEffect } from "react";
 import DOMPurify from "dompurify";
-import { loadItems, saveItems, loadCategories, saveCategories } from "./storage";
+import { loadItems, saveItems, loadCategories, saveCategories, loadQuotes, saveQuotes } from "./storage";
 
+// Soft dark theme: warm plum darks, dusty lavender accent, muted pastels for
+// category colors — easy on the eyes, no neon.
 const P = {
-  bg: "#0A090E",
-  surface: "#13111A",
-  card: "#18151F",
-  border: "#241F30",
-  accent: "#9B6DFF",
-  accentDim: "#7B4FE0",
-  accentSoft: "#1E1530",
-  text: "#EDE9F8",
-  muted: "#6B6478",
-  mutedLight: "#9B93AA",
-  pill: "#1C1826",
+  bg: "#17151E",
+  surface: "#1F1C28",
+  card: "#242030",
+  border: "#332D3F",
+  accent: "#A895DC",
+  accentDim: "#8D7BC2",
+  accentSoft: "#292236",
+  text: "#E6E3EE",
+  muted: "#817A8F",
+  mutedLight: "#ABA4B8",
+  pill: "#27222F",
+  danger: "#CD8781",
 };
 
 // Categories are user-editable (add/rename/delete) and persisted alongside
@@ -21,16 +24,28 @@ const P = {
 // land there — so it can't be renamed or removed.
 const FALLBACK_CAT = "Other";
 const DEFAULT_CATEGORIES = [
-  { name: "Tech", color: "#9B6DFF" }, { name: "Science", color: "#34C78A" },
-  { name: "Business", color: "#F5A623" }, { name: "Politics", color: "#E05A5A" },
-  { name: "Culture", color: "#FF7EB3" }, { name: "Health", color: "#52CCCC" },
-  { name: FALLBACK_CAT, color: "#6B6478" },
+  { name: "Tech", color: "#A895DC" }, { name: "Science", color: "#85C9AB" },
+  { name: "Business", color: "#DDB77E" }, { name: "Politics", color: "#D2908B" },
+  { name: "Culture", color: "#E3A8C3" }, { name: "Health", color: "#8CC5C5" },
+  { name: FALLBACK_CAT, color: "#8A8496" },
 ];
 // Colors handed to new categories, first unused wins.
 const CAT_PALETTE = [
-  "#9B6DFF", "#34C78A", "#F5A623", "#E05A5A", "#FF7EB3", "#52CCCC",
-  "#5A8DE0", "#B8CC52", "#E08A5A", "#C77DFF", "#4AC7A0", "#E0C04A",
+  "#A895DC", "#85C9AB", "#DDB77E", "#D2908B", "#E3A8C3", "#8CC5C5",
+  "#8FA8D8", "#BDC98B", "#D9A183", "#C3A2DE", "#8BC5AF", "#D5C285",
 ];
+// Persisted categories may still carry colors from the old vivid palette —
+// remap them to their soft equivalents once, on load.
+const SOFT_COLOR_MAP = {
+  "#9B6DFF": "#A895DC", "#34C78A": "#85C9AB", "#F5A623": "#DDB77E",
+  "#E05A5A": "#D2908B", "#FF7EB3": "#E3A8C3", "#52CCCC": "#8CC5C5",
+  "#6B6478": "#8A8496", "#5A8DE0": "#8FA8D8", "#B8CC52": "#BDC98B",
+  "#E08A5A": "#D9A183", "#C77DFF": "#C3A2DE", "#4AC7A0": "#8BC5AF",
+  "#E0C04A": "#D5C285",
+};
+function softenCats(cats) {
+  return cats.map((c) => ({ ...c, color: SOFT_COLOR_MAP[(c.color || "").toUpperCase()] || c.color }));
+}
 function catColor(cats, name) {
   const c = cats.find((c) => c.name === name);
   return c ? c.color : P.muted;
@@ -108,6 +123,7 @@ const ICONS = {
   share: "M4 12v8a2 2 0 002 2h12a2 2 0 002-2v-8M16 6l-4-4-4 4M12 2v13",
   grid: ["M3 3h7v7H3z", "M14 3h7v7h-7z", "M14 14h7v7h-7z", "M3 14h7v7H3z"],
   pencil: ["M17 3a2.83 2.83 0 014 4L7.5 20.5 2 22l1.5-5.5L17 3z"],
+  copy: ["M9 9h11v11H9z", "M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"],
 };
 
 // ── Spinner ───────────────────────────────────────────────────────────────────
@@ -244,7 +260,7 @@ function CategoryManager({ cats, counts, onAdd, onRename, onDelete, onClose }) {
                       </button>
                       <button onClick={() => onDelete(name)} style={iconBtn}
                         title={n > 0 ? `Delete (${n} items move to ${FALLBACK_CAT})` : "Delete"}>
-                        <Ico d={ICONS.trash} color="#C0524A" size={16} />
+                        <Ico d={ICONS.trash} color={P.danger} size={16} />
                       </button>
                     </>
                   )}
@@ -259,12 +275,12 @@ function CategoryManager({ cats, counts, onAdd, onRename, onDelete, onClose }) {
             onKeyDown={(e) => e.key === "Enter" && add()}
             placeholder="New category…" style={inp} />
           <button onClick={add} style={{
-            background: P.accent, border: "none", color: "#fff", borderRadius: 8,
+            background: P.accent, border: "none", color: P.bg, borderRadius: 8,
             padding: "8px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer", flexShrink: 0,
           }}>Add</button>
         </div>
 
-        {err && <p style={{ color: "#E05A5A", fontSize: 13, margin: "10px 0 0" }}>{err}</p>}
+        {err && <p style={{ color: P.danger, fontSize: 13, margin: "10px 0 0" }}>{err}</p>}
         <p style={{ color: P.muted, fontSize: 12, margin: "12px 0 0", lineHeight: 1.5 }}>
           Deleting a category moves its articles to {FALLBACK_CAT}. Renaming updates them.
         </p>
@@ -345,7 +361,7 @@ function AddModal({ cats, onManage, onClose, onSave, prefillUrl = "" }) {
             <button key={t} onClick={() => setTab(t)} style={{
               flex: 1, padding: "8px 0", borderRadius: 8, border: "none", cursor: "pointer",
               background: tab === t ? P.accent : "transparent",
-              color: tab === t ? "#fff" : P.muted, fontWeight: 600, fontSize: 13,
+              color: tab === t ? P.bg : P.muted, fontWeight: 600, fontSize: 13,
             }}>{t === "url" ? "URL" : "Text clip"}</button>
           ))}
         </div>
@@ -367,16 +383,123 @@ function AddModal({ cats, onManage, onClose, onSave, prefillUrl = "" }) {
         }}>Category</p>
         <CategoryPicker cats={cats} value={category} onPick={setCategory} onManage={onManage} />
 
-        {err && <p style={{ color: "#E05A5A", fontSize: 13, margin: "8px 0 0" }}>{err}</p>}
+        {err && <p style={{ color: P.danger, fontSize: 13, margin: "8px 0 0" }}>{err}</p>}
 
         <button onClick={save} disabled={loading} style={{
           marginTop: 14, width: "100%", padding: "14px 0", borderRadius: 13, border: "none",
           background: loading ? P.border : P.accent,
-          color: "#fff", fontWeight: 700, fontSize: 15, cursor: loading ? "default" : "pointer",
+          color: loading ? P.text : P.bg, fontWeight: 700, fontSize: 15, cursor: loading ? "default" : "pointer",
           display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
           letterSpacing: "-0.2px",
         }}>
           {loading ? <><Spin /> {tab === "url" ? "Extracting…" : "Saving…"}</> : "Save"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ── Quote sheet ──────────────────────────────────────────────────────────────
+// Quotes are plain text + who said it — no URL, no category. They live in
+// their own store, apart from the reading list.
+function QuoteModal({ onClose, onSave }) {
+  const [text, setText] = useState("");
+  const [by, setBy] = useState("");
+  const [err, setErr] = useState("");
+
+  const save = () => {
+    if (!text.trim()) { setErr("Nothing to save."); return; }
+    onSave({
+      id: (Date.now() + Math.random()).toString(36),
+      text: text.trim(),
+      by: by.trim(),
+      savedAt: new Date().toISOString(),
+    });
+  };
+
+  const inp = {
+    width: "100%", background: P.bg, border: `1px solid ${P.border}`,
+    borderRadius: 10, padding: "12px 14px", color: P.text, fontSize: 15,
+    resize: "none", boxSizing: "border-box", fontFamily: "inherit",
+  };
+
+  return (
+    <div style={{
+      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 100,
+      display: "flex", flexDirection: "column", justifyContent: "flex-end"
+    }}>
+      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "22px 20px 44px" }}>
+        <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 20px" }} />
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}>
+          <span style={{ color: P.text, fontWeight: 700, fontSize: 17, letterSpacing: "-0.3px" }}>Save a quote</span>
+          <button onClick={onClose} aria-label="Close" style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+            <Ico d={ICONS.x} color={P.muted} size={18} />
+          </button>
+        </div>
+
+        <textarea value={text} onChange={e => setText(e.target.value)}
+          placeholder="Paste or type the quote…" rows={5} style={inp} />
+        <input value={by} onChange={e => setBy(e.target.value)}
+          placeholder="Who it's by (optional)" style={{ ...inp, marginTop: 8, resize: undefined }} />
+
+        {err && <p style={{ color: P.danger, fontSize: 13, margin: "8px 0 0" }}>{err}</p>}
+
+        <button onClick={save} style={{
+          marginTop: 14, width: "100%", padding: "14px 0", borderRadius: 13, border: "none",
+          background: P.accent, color: P.bg, fontWeight: 700, fontSize: 15, cursor: "pointer",
+          letterSpacing: "-0.2px",
+        }}>Save quote</button>
+      </div>
+    </div>
+  );
+}
+
+// ── Quote card ───────────────────────────────────────────────────────────────
+function QuoteCard({ quote, onDelete }) {
+  const [copied, setCopied] = useState(false);
+
+  const copy = async () => {
+    const line = quote.by ? `“${quote.text}” — ${quote.by}` : `“${quote.text}”`;
+    try {
+      await navigator.clipboard.writeText(line);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch { /* clipboard unavailable — ignore */ }
+  };
+
+  return (
+    <div style={{
+      background: P.card, borderRadius: 14, padding: "16px 18px", marginBottom: 10,
+      border: `1px solid ${P.border}`,
+    }}>
+      <span aria-hidden="true" style={{
+        display: "block", color: P.accent, fontSize: 26, lineHeight: "16px",
+        fontFamily: "Georgia, 'Times New Roman', serif", opacity: 0.7, marginBottom: 2,
+      }}>“</span>
+      <p style={{
+        color: P.text, fontSize: 16, lineHeight: 1.65, margin: "0 0 10px",
+        fontFamily: "Georgia, 'Times New Roman', serif", fontStyle: "italic",
+        whiteSpace: "pre-wrap",
+      }}>
+        {quote.text}
+      </p>
+      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <span style={{
+          color: P.mutedLight, fontSize: 13, fontWeight: 600, flex: 1,
+          overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+        }}>
+          {quote.by ? `— ${quote.by}` : ""}
+        </span>
+        <span style={{ color: P.muted, fontSize: 12, flexShrink: 0 }}>{timeAgo(quote.savedAt)}</span>
+        <button onClick={copy} title="Copy quote" aria-label="Copy quote"
+          style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+          {copied
+            ? <Ico d={ICONS.check} color={P.accent} size={16} />
+            : <Ico d={ICONS.copy} color={P.mutedLight} size={16} />}
+        </button>
+        <button onClick={onDelete} title="Delete quote" aria-label="Delete quote"
+          style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+          <Ico d={ICONS.trash} color={P.danger} size={16} />
         </button>
       </div>
     </div>
@@ -415,7 +538,7 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
             <Ico d={ICONS.check} color={item.read ? P.accent : P.muted} size={20} />
           </button>
           <button onClick={onDelete} style={{ background: "none", border: "none", cursor: "pointer" }}>
-            <Ico d={ICONS.trash} color="#C0524A" size={20} />
+            <Ico d={ICONS.trash} color={P.danger} size={20} />
           </button>
         </div>
       </div>
@@ -564,17 +687,19 @@ function Card({ item, cats, onClick, onSetCategory }) {
   );
 }
 
-function Empty({ filtered }) {
+function Empty({ filtered, quotes }) {
   return (
     <div style={{ textAlign: "center", padding: "70px 24px" }}>
       <div style={{ fontSize: 36, marginBottom: 14, opacity: 0.4 }}>
-        <Ico d={ICONS.bookmark} color={P.muted} size={40} />
+        {quotes
+          ? <span style={{ color: P.muted, fontSize: 44, fontFamily: "Georgia, serif" }}>“”</span>
+          : <Ico d={ICONS.bookmark} color={P.muted} size={40} />}
       </div>
       <p style={{ color: P.text, fontWeight: 700, fontSize: 16, margin: "0 0 8px" }}>
-        {filtered ? "Nothing here" : "Nothing saved yet"}
+        {quotes ? "No quotes yet" : filtered ? "Nothing here" : "Nothing saved yet"}
       </p>
       <p style={{ color: P.muted, fontSize: 14, margin: 0, lineHeight: 1.6 }}>
-        {filtered ? "Try a different filter." : "Tap + to save a URL or clip some text."}
+        {quotes ? "Tap + to save a line you love." : filtered ? "Try a different filter." : "Tap + to save a URL or clip some text."}
       </p>
     </div>
   );
@@ -583,8 +708,10 @@ function Empty({ filtered }) {
 // ── App ───────────────────────────────────────────────────────────────────────
 export default function App() {
   const [items, setItems] = useState([]);
+  const [quotes, setQuotes] = useState([]);
   const [cats, setCats] = useState(DEFAULT_CATEGORIES);
   const [loaded, setLoaded] = useState(false);
+  const [view, setView] = useState("articles"); // "articles" | "quotes"
   const [cat, setCat] = useState("All");
   const [showAdd, setShowAdd] = useState(false);
   const [prefillUrl, setPrefillUrl] = useState("");
@@ -596,9 +723,10 @@ export default function App() {
   // through localStorage's ~5MB cap fast. Load once, then persist on change,
   // but never before the initial load has finished (it would wipe the store).
   useEffect(() => {
-    Promise.all([loadItems(), loadCategories()]).then(([storedItems, storedCats]) => {
+    Promise.all([loadItems(), loadCategories(), loadQuotes()]).then(([storedItems, storedCats, storedQuotes]) => {
       setItems(storedItems);
-      if (storedCats) setCats(storedCats);
+      if (storedCats) setCats(softenCats(storedCats));
+      setQuotes(storedQuotes);
       setLoaded(true);
     });
   }, []);
@@ -611,12 +739,17 @@ export default function App() {
     if (loaded) saveCategories(cats);
   }, [cats, loaded]);
 
+  useEffect(() => {
+    if (loaded) saveQuotes(quotes);
+  }, [quotes, loaded]);
+
   // Check URL params for share target (when installed as PWA)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const sharedUrl = params.get("url") || params.get("text") || params.get("title");
     if (sharedUrl) {
       setPrefillUrl(sharedUrl);
+      setView("articles"); // shared URLs are article saves, whatever tab was open
       setShowAdd(true);
       window.history.replaceState({}, "", window.location.pathname);
     }
@@ -624,6 +757,8 @@ export default function App() {
 
   const save = (item) => { setItems(p => [item, ...p]); setShowAdd(false); setPrefillUrl(""); };
   const del = (id) => { setItems(p => p.filter(i => i.id !== id)); setReading(null); };
+  const saveQuote = (q) => { setQuotes(p => [q, ...p]); setShowAdd(false); };
+  const delQuote = (id) => { setQuotes(p => p.filter(q => q.id !== id)); };
   const toggleRead = (id) => {
     setItems(p => p.map(i => i.id === id ? { ...i, read: !i.read } : i));
   };
@@ -700,59 +835,87 @@ export default function App() {
           <div>
             <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800, letterSpacing: "-0.5px", color: P.text }}>Later</h1>
             <p style={{ margin: 0, color: P.muted, fontSize: 12, marginTop: 1 }}>
-              {unread > 0 ? `${unread} unread` : "all read"} · {items.length} saved
+              {view === "quotes"
+                ? `${quotes.length} ${quotes.length === 1 ? "quote" : "quotes"}`
+                : `${unread > 0 ? `${unread} unread` : "all read"} · ${items.length} saved`}
             </p>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <button onClick={() => setUnreadOnly(v => !v)} style={{
-              background: unreadOnly ? P.accentSoft : P.pill,
-              border: `1px solid ${unreadOnly ? P.accent + "66" : "transparent"}`,
-              color: unreadOnly ? P.accent : P.muted,
-              borderRadius: 8, padding: "6px 11px", fontSize: 12, fontWeight: 600, cursor: "pointer",
-            }}>
-              <Ico d={ICONS.eye} color={unreadOnly ? P.accent : P.muted} size={14} />
-            </button>
+            {view === "articles" && (
+              <button onClick={() => setUnreadOnly(v => !v)} style={{
+                background: unreadOnly ? P.accentSoft : P.pill,
+                border: `1px solid ${unreadOnly ? P.accent + "66" : "transparent"}`,
+                color: unreadOnly ? P.accent : P.muted,
+                borderRadius: 8, padding: "6px 11px", fontSize: 12, fontWeight: 600, cursor: "pointer",
+              }}>
+                <Ico d={ICONS.eye} color={unreadOnly ? P.accent : P.muted} size={14} />
+              </button>
+            )}
             <button onClick={() => { setPrefillUrl(""); setShowAdd(true); }} aria-label="Add" style={{
-              background: P.accent, border: "none", color: "#fff",
+              background: P.accent, border: "none",
               borderRadius: 11, width: 36, height: 36, cursor: "pointer",
               display: "flex", alignItems: "center", justifyContent: "center",
             }}>
-              <Ico d={ICONS.plus} color="#fff" size={20} strokeWidth={2} />
+              <Ico d={ICONS.plus} color={P.bg} size={20} strokeWidth={2.2} />
             </button>
           </div>
         </div>
 
-        {/* Category pills */}
-        <div style={{ display: "flex", gap: 5, overflowX: "auto", scrollbarWidth: "none", paddingBottom: 2 }}>
-          {["All", ...cats.map(c => c.name)].map(c => {
-            const n = c === "All" ? items.length : (catCounts[c] || 0);
-            if (c !== "All" && n === 0) return null;
-            const active = cat === c;
+        {/* View switcher: reading list vs quotes */}
+        <div style={{ display: "flex", gap: 5, marginBottom: view === "articles" ? 10 : 0 }}>
+          {[["articles", "Articles"], ["quotes", "Quotes"]].map(([key, label]) => {
+            const active = view === key;
             return (
-              <button key={c} onClick={() => setCat(c)} style={{
-                background: active ? P.accent : P.pill,
-                color: active ? "#fff" : P.mutedLight,
-                border: `1px solid ${active ? "transparent" : P.border}`,
-                borderRadius: 20, padding: "5px 13px", fontSize: 12, fontWeight: 600,
-                cursor: "pointer", whiteSpace: "nowrap", flexShrink: 0,
-                letterSpacing: "-0.1px",
-              }}>
-                {c}{c !== "All" && n > 0 ? ` ${n}` : ""}
-              </button>
+              <button key={key} onClick={() => setView(key)} style={{
+                background: active ? P.accentSoft : "transparent",
+                color: active ? P.accent : P.muted,
+                border: `1px solid ${active ? P.accent + "55" : "transparent"}`,
+                borderRadius: 8, padding: "5px 14px", fontSize: 13, fontWeight: 700,
+                cursor: "pointer", letterSpacing: "-0.2px",
+              }}>{label}</button>
             );
           })}
         </div>
+
+        {/* Category pills (reading list only — quotes have no categories) */}
+        {view === "articles" && (
+          <div style={{ display: "flex", gap: 5, overflowX: "auto", scrollbarWidth: "none", paddingBottom: 2 }}>
+            {["All", ...cats.map(c => c.name)].map(c => {
+              const n = c === "All" ? items.length : (catCounts[c] || 0);
+              if (c !== "All" && n === 0) return null;
+              const active = cat === c;
+              return (
+                <button key={c} onClick={() => setCat(c)} style={{
+                  background: active ? P.accent : P.pill,
+                  color: active ? P.bg : P.mutedLight,
+                  border: `1px solid ${active ? "transparent" : P.border}`,
+                  borderRadius: 20, padding: "5px 13px", fontSize: 12, fontWeight: 600,
+                  cursor: "pointer", whiteSpace: "nowrap", flexShrink: 0,
+                  letterSpacing: "-0.1px",
+                }}>
+                  {c}{c !== "All" && n > 0 ? ` ${n}` : ""}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* List */}
       <div style={{ padding: "12px 14px 100px" }}>
-        {filtered.length === 0
-          ? <Empty filtered={cat !== "All" || unreadOnly} />
-          : filtered.map(item => (
-              <Card key={item.id} item={item} cats={cats}
-                onClick={() => setReading(item.id)}
-                onSetCategory={(c) => setItemCategory(item.id, c)} />
-            ))
+        {view === "quotes"
+          ? (quotes.length === 0
+              ? <Empty quotes />
+              : quotes.map(q => (
+                  <QuoteCard key={q.id} quote={q} onDelete={() => delQuote(q.id)} />
+                )))
+          : (filtered.length === 0
+              ? <Empty filtered={cat !== "All" || unreadOnly} />
+              : filtered.map(item => (
+                  <Card key={item.id} item={item} cats={cats}
+                    onClick={() => setReading(item.id)}
+                    onSetCategory={(c) => setItemCategory(item.id, c)} />
+                )))
         }
       </div>
 
@@ -768,10 +931,11 @@ export default function App() {
         />
       )}
 
-      {showAdd && (
-        <AddModal cats={cats} prefillUrl={prefillUrl}
-          onClose={() => { setShowAdd(false); setPrefillUrl(""); }} onSave={save}
-          onManage={() => setManagingCats(true)} />
+      {showAdd && (view === "quotes"
+        ? <QuoteModal onClose={() => setShowAdd(false)} onSave={saveQuote} />
+        : <AddModal cats={cats} prefillUrl={prefillUrl}
+            onClose={() => { setShowAdd(false); setPrefillUrl(""); }} onSave={save}
+            onManage={() => setManagingCats(true)} />
       )}
 
       {managingCats && (
