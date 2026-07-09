@@ -114,6 +114,30 @@ export const saveSites = (sites) => saveList(SITES_KEY, sites);
 export const loadLinks = () => loadList(LINKS_KEY);
 export const saveLinks = (links) => saveList(LINKS_KEY, links);
 
+// Website tags: array of {name, color}, same shape as categories. Null means
+// "never customized" — the app seeds its defaults.
+const SITE_TAGS_KEY = "rl_site_tags";
+
+export async function loadSiteTags() {
+  try {
+    const tags = await idbGet(SITE_TAGS_KEY);
+    if (Array.isArray(tags)) return tags;
+  } catch { /* fall through */ }
+  try {
+    const raw = localStorage.getItem(SITE_TAGS_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch { /* storage unavailable */ }
+  return null;
+}
+
+export async function saveSiteTags(tags) {
+  try {
+    await idbSet(SITE_TAGS_KEY, tags);
+  } catch {
+    try { localStorage.setItem(SITE_TAGS_KEY, JSON.stringify(tags)); } catch { /* storage unavailable */ }
+  }
+}
+
 // Custom categories: array of {name, color}. Null means "never customized" —
 // the app seeds its defaults.
 const CATS_KEY = "rl_categories";

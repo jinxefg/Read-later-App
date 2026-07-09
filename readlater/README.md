@@ -51,6 +51,11 @@ shell, and articles stored locally in IndexedDB.
   note, no extraction or categories. Leave the name blank and the page's
   real title is fetched for you (fallback: the domain); tapping a card
   opens the URL, with copy/edit/delete on each card.
+- **Website tags** — tag websites (Interesting, Useful, Fun, Weird,
+  Useless out of the box — fully editable) and filter the Websites tab
+  by tag. Tags are multi-select: a site can be several things at once.
+  Tag from the save/edit sheet or straight from a card via the tag
+  icon; renames follow through to tagged sites, deletes just untag.
 - Read/unread, category filters, reader view, share/copy.
 
 ## Project structure
