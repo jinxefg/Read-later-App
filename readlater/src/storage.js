@@ -63,6 +63,28 @@ export async function saveItems(items) {
   }
 }
 
+// Quotes: array of {id, text, by, savedAt}. Stored under their own key so
+// they never mix with the reading list.
+const QUOTES_KEY = "rl_quotes";
+
+export async function loadQuotes() {
+  try {
+    const quotes = await idbGet(QUOTES_KEY);
+    if (Array.isArray(quotes)) return quotes;
+  } catch { /* fall through */ }
+  try {
+    return JSON.parse(localStorage.getItem(QUOTES_KEY) || "[]");
+  } catch { return []; }
+}
+
+export async function saveQuotes(quotes) {
+  try {
+    await idbSet(QUOTES_KEY, quotes);
+  } catch {
+    try { localStorage.setItem(QUOTES_KEY, JSON.stringify(quotes)); } catch { /* storage unavailable */ }
+  }
+}
+
 // Custom categories: array of {name, color}. Null means "never customized" —
 // the app seeds its defaults.
 const CATS_KEY = "rl_categories";

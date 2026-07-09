@@ -35,6 +35,9 @@ shell, and articles stored locally in IndexedDB.
 - **Offline** — the app shell is cached by a service worker and saved
   articles live in IndexedDB, so reading works without a connection.
 - **Text clips** — paste any text with an optional source.
+- **Quotes** — a dedicated tab for lines you love: just the text and
+  who it's by (no URL, no category). Stored separately from articles,
+  with one-tap copy formatted as `“quote” — author`.
 - Read/unread, category filters, reader view, share/copy.
 
 ## Project structure
