@@ -8,21 +8,23 @@ import {
 import { supabase, syncConfigured } from "./supabase";
 import { createSyncEngine } from "./sync";
 
-// Warm dark theme: espresso darks, cream text, terracotta accent, earthy
-// category colors (sage/amber/clay) — cozy paper-and-ink, no purple.
+// Botanical light theme: pressed-flower paper, shades of green — soft and
+// delicate. Ivory page, moss ink, sage accent; category colors are deep
+// leafy greens with a few dried-bloom companions (they render as text, so
+// each one keeps ~4:1 contrast on the ivory page). No purple.
 const P = {
-  bg: "#191512",
-  surface: "#211C17",
-  card: "#27211B",
-  border: "#3A3229",
-  accent: "#D08B6E",
-  accentDim: "#B47358",
-  accentSoft: "#31261F",
-  text: "#EFE9E1",
-  muted: "#8F857A",
-  mutedLight: "#B5AA9D",
-  pill: "#271F19",
-  danger: "#C98277",
+  bg: "#F4F3EA",        // warm paper ivory with a green cast
+  surface: "#ECECDF",   // deeper paper — wells, code blocks
+  card: "#FBFAF3",      // cards float a shade lighter than the page
+  border: "#DDDECB",    // pale leaf-vein
+  accent: "#5F7D55",    // soft moss
+  accentDim: "#4E6845", // pressed moss
+  accentSoft: "#E4EAD8", // pale leaf wash — active chip backgrounds
+  text: "#2E3628",      // deep moss ink
+  muted: "#818675",     // lichen
+  mutedLight: "#5F665A", // on a light page "more legible" means darker
+  pill: "#EBEADB",      // chip resting background
+  danger: "#AE5F51",    // dried rose-clay
 };
 
 // Categories are user-editable (add/rename/delete) and persisted alongside
@@ -30,47 +32,49 @@ const P = {
 // land there — so it can't be renamed or removed.
 const FALLBACK_CAT = "Other";
 const DEFAULT_CATEGORIES = [
-  { name: "Tech", color: "#D08B6E" }, { name: "Science", color: "#9CBB98" },
-  { name: "Business", color: "#D6B37C" }, { name: "Politics", color: "#C98277" },
-  { name: "Culture", color: "#D3A5A5" }, { name: "Health", color: "#8FBCAD" },
-  { name: FALLBACK_CAT, color: "#9A9186" },
+  { name: "Tech", color: "#5F7D55" }, { name: "Science", color: "#47786A" },
+  { name: "Business", color: "#7A6B33" }, { name: "Politics", color: "#AE5F51" },
+  { name: "Culture", color: "#A66B70" }, { name: "Health", color: "#4F8A57" },
+  { name: FALLBACK_CAT, color: "#6B6F60" },
 ];
 // Colors handed to new categories, first unused wins.
+// moss · eucalyptus · dried gold · clay rose · blossom · fern ·
+// rain blue · olive · bark · amber · meadow · dried herb
 const CAT_PALETTE = [
-  "#D08B6E", "#9CBB98", "#D6B37C", "#C98277", "#D3A5A5", "#8FBCAD",
-  "#8FA9B8", "#A9B78A", "#C9A288", "#B58B67", "#9FB3A3", "#D6C48F",
+  "#5F7D55", "#47786A", "#7A6B33", "#AE5F51", "#A66B70", "#4F8A57",
+  "#5A7A8C", "#6E7F3C", "#9B6B44", "#9C6F38", "#587F42", "#736D41",
 ];
-// Persisted categories may still carry colors from the two earlier palettes
-// (the original vivid one and the lavender-soft one) — remap them to their
-// warm equivalents once, on load. User-picked custom colors pass through.
-const WARM_COLOR_MAP = {
-  // vivid era                    // lavender era
-  "#9B6DFF": "#D08B6E",           "#A895DC": "#D08B6E",
-  "#34C78A": "#9CBB98",           "#85C9AB": "#9CBB98",
-  "#F5A623": "#D6B37C",           "#DDB77E": "#D6B37C",
-  "#E05A5A": "#C98277",           "#D2908B": "#C98277",
-  "#FF7EB3": "#D3A5A5",           "#E3A8C3": "#D3A5A5",
-  "#52CCCC": "#8FBCAD",           "#8CC5C5": "#8FBCAD",
-  "#6B6478": "#9A9186",           "#8A8496": "#9A9186",
-  "#5A8DE0": "#8FA9B8",           "#8FA8D8": "#8FA9B8",
-  "#B8CC52": "#A9B78A",           "#BDC98B": "#A9B78A",
-  "#E08A5A": "#C9A288",           "#D9A183": "#C9A288",
-  "#C77DFF": "#B58B67",           "#C3A2DE": "#B58B67",
-  "#4AC7A0": "#9FB3A3",           "#8BC5AF": "#9FB3A3",
-  "#E0C04A": "#D6C48F",           "#D5C285": "#D6C48F",
+// Persisted categories may still carry colors from the three earlier
+// palettes (vivid, lavender, warm) — remap them to their botanical
+// equivalents once, on load. User-picked custom colors pass through.
+const BOTANICAL_COLOR_MAP = {
+  // vivid era          // lavender era       // warm era
+  "#9B6DFF": "#5F7D55", "#A895DC": "#5F7D55", "#D08B6E": "#5F7D55",
+  "#34C78A": "#47786A", "#85C9AB": "#47786A", "#9CBB98": "#47786A",
+  "#F5A623": "#7A6B33", "#DDB77E": "#7A6B33", "#D6B37C": "#7A6B33",
+  "#E05A5A": "#AE5F51", "#D2908B": "#AE5F51", "#C98277": "#AE5F51",
+  "#FF7EB3": "#A66B70", "#E3A8C3": "#A66B70", "#D3A5A5": "#A66B70",
+  "#52CCCC": "#4F8A57", "#8CC5C5": "#4F8A57", "#8FBCAD": "#4F8A57",
+  "#6B6478": "#6B6F60", "#8A8496": "#6B6F60", "#9A9186": "#6B6F60",
+  "#5A8DE0": "#5A7A8C", "#8FA8D8": "#5A7A8C", "#8FA9B8": "#5A7A8C",
+  "#B8CC52": "#6E7F3C", "#BDC98B": "#6E7F3C", "#A9B78A": "#6E7F3C",
+  "#E08A5A": "#9B6B44", "#D9A183": "#9B6B44", "#C9A288": "#9B6B44",
+  "#C77DFF": "#9C6F38", "#C3A2DE": "#9C6F38", "#B58B67": "#9C6F38",
+  "#4AC7A0": "#587F42", "#8BC5AF": "#587F42", "#9FB3A3": "#587F42",
+  "#E0C04A": "#736D41", "#D5C285": "#736D41", "#D6C48F": "#736D41",
 };
 // Website categories: single-pick, exactly like article categories — every
 // site has one, "Other" is the fixed fallback. Allysa's own set as defaults.
-const OTHER_COLOR = "#9A9186";
+const OTHER_COLOR = "#6B6F60";
 const DEFAULT_SITE_CATS = [
-  { name: "Interesting", color: "#D08B6E" }, { name: "Useful", color: "#9CBB98" },
-  { name: "Fun", color: "#D6B37C" }, { name: "Weird", color: "#D3A5A5" },
-  { name: "Useless", color: "#8FA9B8" },
+  { name: "Interesting", color: "#5F7D55" }, { name: "Useful", color: "#47786A" },
+  { name: "Fun", color: "#7A6B33" }, { name: "Weird", color: "#A66B70" },
+  { name: "Useless", color: "#5A7A8C" },
   { name: FALLBACK_CAT, color: OTHER_COLOR },
 ];
 
-function warmCats(cats) {
-  return cats.map((c) => ({ ...c, color: WARM_COLOR_MAP[(c.color || "").toUpperCase()] || c.color }));
+function botanicalCats(cats) {
+  return cats.map((c) => ({ ...c, color: BOTANICAL_COLOR_MAP[(c.color || "").toUpperCase()] || c.color }));
 }
 function catColor(cats, name) {
   const c = cats.find((c) => c.name === name);
@@ -149,22 +153,165 @@ function localTitle(content) {
 }
 
 // Fetches + extracts the readable article server-side (api/extract.js).
-// Returns null instead of throwing — extraction failing (paywall, JS-only
-// site) shouldn't block saving the link itself.
+// Never throws. status "failed" means the server answered and extraction
+// genuinely can't happen (paywall, JS-only site) — don't retry. "offline"
+// means we couldn't reach the server at all: save the link now, extract
+// later (retryPendingExtracts picks these up when the connection returns).
 async function extractArticle(url) {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return { status: "offline", article: null };
+  }
   try {
     const res = await fetch("/api/extract", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url }),
     });
-    if (!res.ok) return null;
+    if (!res.ok) return { status: "failed", article: null };
     const article = await res.json();
     // A metadata-only result (JS-rendered site, paywall) still carries the
     // real title + description — worth keeping even without full text.
-    return (article.textContent || article.title) ? article : null;
+    return { status: "ok", article: (article.textContent || article.title) ? article : null };
   } catch {
-    return null;
+    return { status: "offline", article: null };
+  }
+}
+
+// Image URLs referenced by an article body — what the SW needs to prefetch
+// so the piece reads whole offline. Regex over the raw HTML is fine here:
+// this only feeds fetch targets, rendering still goes through DOMPurify.
+function imageUrls(html, cap = 20) {
+  const urls = [];
+  const re = /<img[^>]+src=["']([^"']+)["']/gi;
+  let m;
+  while ((m = re.exec(html)) && urls.length < cap) {
+    if (/^https?:\/\//i.test(m[1])) urls.push(m[1]);
+  }
+  return urls;
+}
+
+// Ask the service worker to pull an article's images into its offline cache.
+// Fire-and-forget: no SW (dev, first visit, unsupported) → reading online
+// still works, images just won't be there offline.
+function warmArticleImages(html) {
+  if (!html || !("serviceWorker" in navigator)) return;
+  const urls = imageUrls(html);
+  if (!urls.length) return;
+  navigator.serviceWorker.ready
+    .then((reg) => reg.active && reg.active.postMessage({ type: "CACHE_IMAGES", urls }))
+    .catch(() => {});
+}
+
+// Live online/offline flag — drives the header pill, the save-sheet hint,
+// and keeps sync from burning attempts (and error states) while offline.
+function useOnline() {
+  const [online, setOnline] = useState(() => navigator.onLine !== false);
+  useEffect(() => {
+    const up = () => setOnline(true);
+    const down = () => setOnline(false);
+    window.addEventListener("online", up);
+    window.addEventListener("offline", down);
+    return () => { window.removeEventListener("online", up); window.removeEventListener("offline", down); };
+  }, []);
+  return online;
+}
+
+// ── Highlights ────────────────────────────────────────────────────────────────
+// A highlight is {id, text, start, createdAt}, stored on its article item —
+// it rides the existing per-item sync exactly like reading progress. `start`
+// is the character offset of the selection inside the reader body's
+// concatenated text, so the same phrase appearing twice marks the right
+// occurrence. On re-apply the offset is verified against `text`; if the
+// article was re-extracted and shifted, the first occurrence is used, and a
+// passage that vanished entirely just doesn't mark (it still lists fine).
+
+// Every text node under root, with its offset into the concatenated text.
+function bodyTextNodes(root) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  let text = "";
+  while (walker.nextNode()) {
+    nodes.push({ node: walker.currentNode, start: text.length });
+    text += walker.currentNode.data;
+  }
+  return { nodes, text };
+}
+
+// Character offset of a DOM point inside root — a range from root's start to
+// the point stringifies to exactly the text before it.
+function globalOffset(root, container, offset) {
+  const r = document.createRange();
+  r.selectNodeContents(root);
+  try { r.setEnd(container, offset); } catch { return null; }
+  return r.toString().length;
+}
+
+// The current selection as {text, start}, if it's non-empty and entirely
+// inside root — otherwise null (nothing to offer a Highlight button for).
+function selectionInfo(root) {
+  if (!root || typeof window.getSelection !== "function") return null;
+  const s = window.getSelection();
+  if (!s || s.rangeCount === 0 || s.isCollapsed) return null;
+  const r = s.getRangeAt(0);
+  if (!root.contains(r.commonAncestorContainer)) return null;
+  const start = globalOffset(root, r.startContainer, r.startOffset);
+  const end = globalOffset(root, r.endContainer, r.endOffset);
+  if (start == null || end == null || end <= start) return null;
+  const text = bodyTextNodes(root).text.slice(start, end);
+  if (!text.trim()) return null;
+  return { text, start };
+}
+
+// Wrap a highlight's range in <mark data-hl> elements — one per text node it
+// crosses (a single element can't span element boundaries). Segments are
+// processed last-to-first so splitting a node never invalidates the offsets
+// of the ones still to do. Wrapping doesn't change the text content, so
+// other highlights' offsets stay stable.
+function wrapHighlight(root, hl) {
+  const { nodes, text } = bodyTextNodes(root);
+  let start = hl.start;
+  if (text.slice(start, start + hl.text.length) !== hl.text) {
+    start = text.indexOf(hl.text);
+    if (start < 0) return;
+  }
+  const end = start + hl.text.length;
+  const segs = [];
+  for (const { node, start: ns } of nodes) {
+    const from = Math.max(start, ns);
+    const to = Math.min(end, ns + node.data.length);
+    if (from < to) segs.push({ node, from: from - ns, to: to - ns });
+  }
+  for (const { node, from, to } of segs.reverse()) {
+    const target = from > 0 ? node.splitText(from) : node;
+    if (to - from < target.data.length) target.splitText(to - from);
+    const mark = document.createElement("mark");
+    mark.className = "rl-hl";
+    mark.setAttribute("data-hl", String(hl.id));
+    target.parentNode.insertBefore(mark, target);
+    mark.appendChild(target);
+  }
+}
+
+function unwrapMark(m) {
+  const parent = m.parentNode;
+  while (m.firstChild) parent.insertBefore(m.firstChild, m);
+  parent.removeChild(m);
+  parent.normalize();
+}
+
+// Bring the DOM's marks in line with the item's highlights: unwrap deleted
+// ones, wrap missing ones. Idempotent — safe to run on every change.
+function syncHighlightMarks(root, highlights) {
+  if (!root) return;
+  const want = new Map((highlights || []).map((h) => [String(h.id), h]));
+  const present = new Set();
+  for (const m of Array.from(root.querySelectorAll("mark[data-hl]"))) {
+    const id = m.getAttribute("data-hl");
+    if (want.has(id)) present.add(id);
+    else unwrapMark(m);
+  }
+  for (const [id, h] of want) {
+    if (!present.has(id)) wrapHighlight(root, h);
   }
 }
 
@@ -196,13 +343,19 @@ const ICONS = {
   globe: ["M12 2a10 10 0 100 20 10 10 0 000-20z", "M2 12h20", "M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"],
   user: ["M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2", "M12 3a4 4 0 100 8 4 4 0 000-8z"],
   search: ["M11 4a7 7 0 100 14 7 7 0 000-14z", "M21 21l-4.35-4.35"],
+  highlighter: ["M9 11l-6 6v3h9l3-3", "M22 12l-4.6 4.6a2 2 0 01-2.8 0l-5.2-5.2a2 2 0 010-2.8L14 4l8 8z"],
+  leaf: ["M11 20A7 7 0 019.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10z", "M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"],
 };
+
+// The wordmark and article titles sit in a soft serif — the one non-color
+// piece of the botanical feel. System serifs only, nothing to load.
+const SERIF = "Georgia, 'Iowan Old Style', 'Times New Roman', serif";
 
 // ── Spinner ───────────────────────────────────────────────────────────────────
 function Spin() {
   return <span style={{
     display: "inline-block", width: 15, height: 15,
-    border: "1.5px solid rgba(255,255,255,0.2)", borderTopColor: "#fff",
+    border: "1.5px solid rgba(46,54,40,0.18)", borderTopColor: "currentColor",
     borderRadius: "50%", animation: "spin .7s linear infinite",
   }} />;
 }
@@ -288,7 +441,7 @@ function CategoryManager({
 
   return (
     <div style={{
-      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 120,
+      position: "fixed", inset: 0, background: "rgba(38,45,33,0.42)", zIndex: 120,
       display: "flex", flexDirection: "column", justifyContent: "flex-end",
     }}>
       <div style={{
@@ -378,6 +531,7 @@ function AddModal({ cats, onManage, onClose, onSave, prefillUrl = "" }) {
   const [category, setCategory] = useState(FALLBACK_CAT);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
+  const online = useOnline();
 
   const save = async () => {
     const content = tab === "url" ? url : text;
@@ -389,8 +543,13 @@ function AddModal({ cats, onManage, onClose, onSave, prefillUrl = "" }) {
       // URL saves: pull the article server-side with Readability — that's
       // where the title, byline, full text, and excerpt come from. No AI
       // anywhere in this path. Extraction failing is fine — we still save
-      // the link, just without full text.
-      const article = tab === "url" ? await extractArticle(url.trim()) : null;
+      // the link, just without full text. Offline (or the server merely
+      // unreachable) isn't failure: the link saves now with pendingExtract
+      // set, and the text downloads itself when the connection returns.
+      const r = tab === "url"
+        ? await extractArticle(url.trim())
+        : { status: "ok", article: null };
+      const article = r.article;
 
       onSave({
         id: (Date.now() + Math.random()).toString(36),
@@ -409,6 +568,7 @@ function AddModal({ cats, onManage, onClose, onSave, prefillUrl = "" }) {
         read: false,
         readTime: readTime((article && article.textContent) || content),
         extracted: !!(article && article.content),
+        pendingExtract: tab === "url" && r.status === "offline",
       });
     } catch {
       setErr("Couldn't process — try again.");
@@ -424,7 +584,7 @@ function AddModal({ cats, onManage, onClose, onSave, prefillUrl = "" }) {
 
   return (
     <div style={{
-      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 100,
+      position: "fixed", inset: 0, background: "rgba(38,45,33,0.42)", zIndex: 100,
       display: "flex", flexDirection: "column", justifyContent: "flex-end"
     }}>
       <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "22px 20px 44px" }}>
@@ -447,8 +607,16 @@ function AddModal({ cats, onManage, onClose, onSave, prefillUrl = "" }) {
         </div>
 
         {tab === "url"
-          ? <textarea value={url} onChange={e => setUrl(e.target.value)}
-              placeholder="https://…" rows={2} style={inp} />
+          ? <>
+              <textarea value={url} onChange={e => setUrl(e.target.value)}
+                placeholder="https://…" rows={2} style={inp} />
+              {!online && (
+                <p style={{ color: P.mutedLight, fontSize: 12, margin: "8px 0 0", lineHeight: 1.5 }}>
+                  You're offline — the link saves now, the article text downloads
+                  itself when you're back online.
+                </p>
+              )}
+            </>
           : <>
               <textarea value={text} onChange={e => setText(e.target.value)}
                 placeholder="Paste the text you want to save…" rows={5} style={inp} />
@@ -508,7 +676,7 @@ function QuoteModal({ quote, onClose, onSave }) {
 
   return (
     <div style={{
-      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 100,
+      position: "fixed", inset: 0, background: "rgba(38,45,33,0.42)", zIndex: 100,
       display: "flex", flexDirection: "column", justifyContent: "flex-end"
     }}>
       <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "22px 20px 44px" }}>
@@ -595,6 +763,57 @@ function QuoteCard({ quote, onEdit, onDelete }) {
   );
 }
 
+// ── Highlight card ───────────────────────────────────────────────────────────
+// One highlighted passage on the Highlights tab. Tapping the card reopens its
+// article scrolled to the passage; copy and delete stay on the card.
+function HighlightCard({ hl, onOpen, onDelete }) {
+  const [copied, setCopied] = useState(false);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(`“${hl.text}” — ${hl.itemTitle}`);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch { /* clipboard unavailable — ignore */ }
+  };
+  const act = (fn) => (e) => { e.stopPropagation(); fn(); };
+
+  return (
+    <div onClick={onOpen} style={{
+      background: P.card, borderRadius: 14, padding: "16px 18px", marginBottom: 10,
+      border: `1px solid ${P.border}`, cursor: "pointer",
+    }}>
+      <p style={{
+        color: P.text, fontSize: 15, lineHeight: 1.65, margin: "0 0 10px",
+        fontFamily: "Georgia, 'Times New Roman', serif", fontStyle: "italic",
+        whiteSpace: "pre-wrap", borderLeft: `3px solid ${P.accent}88`, paddingLeft: 12,
+        display: "-webkit-box", WebkitLineClamp: 6, WebkitBoxOrient: "vertical", overflow: "hidden",
+      }}>
+        {hl.text}
+      </p>
+      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <span style={{
+          color: P.mutedLight, fontSize: 13, fontWeight: 600, flex: 1,
+          overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+        }}>
+          {hl.itemTitle}
+        </span>
+        <span style={{ color: P.muted, fontSize: 12, flexShrink: 0 }}>{timeAgo(hl.createdAt)}</span>
+        <button onClick={act(copy)} title="Copy highlight" aria-label="Copy highlight"
+          style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+          {copied
+            ? <Ico d={ICONS.check} color={P.accent} size={16} />
+            : <Ico d={ICONS.copy} color={P.mutedLight} size={16} />}
+        </button>
+        <button onClick={act(onDelete)} title="Delete highlight" aria-label="Delete highlight"
+          style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+          <Ico d={ICONS.trash} color={P.danger} size={16} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 // ── Archive options ──────────────────────────────────────────────────────────
 // Two-tier archive: "revisit" for pieces worth coming back to, "history" for
 // done-with-it reads kept only as a record. Shared by cards and the reader.
@@ -644,7 +863,7 @@ function BookmarkModal({ kind, item, onClose, onSave, cats, onManage }) {
     setLoading(true); setErr("");
     let name = title.trim();
     if (!name && !item) {
-      const article = await extractArticle(u);
+      const { article } = await extractArticle(u);
       name = (article && article.title) || "";
     }
     onSave({
@@ -670,7 +889,7 @@ function BookmarkModal({ kind, item, onClose, onSave, cats, onManage }) {
 
   return (
     <div style={{
-      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 100,
+      position: "fixed", inset: 0, background: "rgba(38,45,33,0.42)", zIndex: 100,
       display: "flex", flexDirection: "column", justifyContent: "flex-end"
     }}>
       <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "22px 20px 44px" }}>
@@ -811,11 +1030,14 @@ function BookmarkCard({ item, onEdit, onDelete, cats, onSetCategory }) {
 }
 
 // ── Reader ────────────────────────────────────────────────────────────────────
-function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, onManage, onArchive, onRestore, onProgress }) {
+function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, onManage, onArchive, onRestore, onProgress, onAddHighlight, onRemoveHighlight, scrollToHl }) {
   const cc = catColor(cats, item.category);
   const [copied, setCopied] = useState(false);
   const [pickingCat, setPickingCat] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  const [sel, setSel] = useState(null); // live selection inside the body
+  const [hlMenu, setHlMenu] = useState(null); // id of a tapped highlight
+  const [hlCopied, setHlCopied] = useState(false);
 
   // Reading progress: track the scroll fraction while reading, commit it when
   // the reader closes or the app goes to the background (phone lock, app
@@ -830,12 +1052,29 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
     if (max > 0) progRef.current = Math.min(1, Math.max(0, el.scrollTop / max));
   };
 
+  // The rendered body (article HTML or raw clip) — highlights and the
+  // broken-image collapse both work on this subtree.
+  const bodyRef = useRef(null);
+
+  // Keep the DOM's <mark>s in step with the item's highlights — on open and
+  // after every add/remove. Runs before the scroll restore below, so a
+  // scroll-to-highlight target already exists when it looks for it.
+  useEffect(() => {
+    syncHighlightMarks(bodyRef.current, item.highlights);
+  }, [item.highlights]);
+
   // Drop back exactly where she left off. A fraction of the scrollable height
   // (not a pixel offset) so it survives different screens and font metrics.
+  // Opened from the Highlights tab, the tapped passage wins over progress.
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || !item.progress) return;
+    if (!el) return;
     const id = requestAnimationFrame(() => {
+      if (scrollToHl) {
+        const m = el.querySelector(`mark[data-hl="${scrollToHl}"]`);
+        if (m && m.scrollIntoView) { m.scrollIntoView({ block: "center" }); return; }
+      }
+      if (!item.progress) return;
       const max = el.scrollHeight - el.clientHeight;
       if (max > 0) el.scrollTop = item.progress * max;
     });
@@ -843,11 +1082,75 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Selecting text in the body offers the Highlight button; tapping an
+  // existing mark opens its little copy/remove menu. Clearing is delayed a
+  // beat: on iOS the tap on the button collapses the selection just before
+  // the click lands, and the button must still be there to receive it.
+  useEffect(() => {
+    let t;
+    const onSel = () => {
+      const info = selectionInfo(bodyRef.current);
+      clearTimeout(t);
+      if (info) setSel(info);
+      else t = setTimeout(() => setSel(null), 250);
+    };
+    document.addEventListener("selectionchange", onSel);
+    return () => { clearTimeout(t); document.removeEventListener("selectionchange", onSel); };
+  }, []);
+
+  useEffect(() => {
+    const root = bodyRef.current;
+    if (!root) return;
+    const onTap = (e) => {
+      const m = e.target && e.target.closest && e.target.closest("mark[data-hl]");
+      if (m) { setHlMenu(m.getAttribute("data-hl")); setHlCopied(false); }
+    };
+    root.addEventListener("click", onTap);
+    return () => root.removeEventListener("click", onTap);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const addHl = () => {
+    if (!sel) return;
+    onAddHighlight({
+      id: (Date.now() + Math.random()).toString(36),
+      text: sel.text,
+      start: sel.start,
+      createdAt: new Date().toISOString(),
+    });
+    const s = typeof window.getSelection === "function" && window.getSelection();
+    if (s && s.removeAllRanges) s.removeAllRanges();
+    setSel(null);
+  };
+
+  const copyHl = async (h) => {
+    try {
+      await navigator.clipboard.writeText(`“${h.text}” — ${item.title}`);
+      setHlCopied(true);
+      setTimeout(() => setHlCopied(false), 1500);
+    } catch { /* clipboard unavailable — ignore */ }
+  };
+
   useEffect(() => {
     const commit = () => onProgress(progRef.current);
     const onVis = () => { if (document.visibilityState === "hidden") commit(); };
     document.addEventListener("visibilitychange", onVis);
     return () => { document.removeEventListener("visibilitychange", onVis); commit(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Broken images (offline, never cached) collapse instead of littering the
+  // article with broken-image glyphs.
+  useEffect(() => {
+    const root = bodyRef.current;
+    if (!root) return;
+    const hide = (ev) => { ev.target.style.display = "none"; };
+    const imgs = Array.from(root.querySelectorAll("img"));
+    for (const img of imgs) {
+      if (img.complete && img.naturalWidth === 0 && img.src) img.style.display = "none";
+      img.addEventListener("error", hide);
+    }
+    return () => imgs.forEach((img) => img.removeEventListener("error", hide));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -922,7 +1225,7 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
           </div>
         )}
 
-        <h1 style={{ color: P.text, fontSize: 24, fontWeight: 800, lineHeight: 1.25, letterSpacing: "-0.3px", margin: "0 0 12px" }}>
+        <h1 style={{ color: P.text, fontSize: 24, fontWeight: 700, lineHeight: 1.3, letterSpacing: "-0.2px", margin: "0 0 12px", fontFamily: SERIF }}>
           {item.title}
         </h1>
 
@@ -940,15 +1243,24 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
         )}
 
         {item.content ? (
-          <div
-            className="rl-article"
-            dangerouslySetInnerHTML={{
-              __html: DOMPurify.sanitize(item.content, { FORBID_TAGS: ["style"] }),
-            }}
-          />
+          <div ref={bodyRef}>
+            <div
+              className="rl-article"
+              dangerouslySetInnerHTML={{
+                __html: DOMPurify.sanitize(item.content, { FORBID_TAGS: ["style"] }),
+              }}
+            />
+          </div>
         ) : item.raw ? (
-          <p style={{ color: P.text, fontSize: 16, lineHeight: 1.7, margin: "0 0 26px", whiteSpace: "pre-wrap" }}>
-            {item.raw}
+          <div ref={bodyRef}>
+            <p style={{ color: P.text, fontSize: 16, lineHeight: 1.7, margin: "0 0 26px", whiteSpace: "pre-wrap" }}>
+              {item.raw}
+            </p>
+          </div>
+        ) : item.pendingExtract ? (
+          <p style={{ color: P.muted, fontSize: 14, lineHeight: 1.6, margin: "0 0 26px" }}>
+            Saved while offline — the article text downloads itself the next
+            time you're connected.
           </p>
         ) : item.url ? (
           <p style={{ color: P.muted, fontSize: 14, lineHeight: 1.6, margin: "0 0 26px" }}>
@@ -976,6 +1288,67 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
           </button>
         </div>
       </div>
+
+      {/* Selection made → offer to keep it. pointerdown is prevented so the
+          tap doesn't dismiss the selection before the click lands. */}
+      {sel && (
+        <div style={{
+          position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 60,
+          display: "flex", justifyContent: "center", pointerEvents: "none",
+          padding: "0 0 calc(env(safe-area-inset-bottom, 0px) + 26px)",
+        }}>
+          <button onPointerDown={(e) => e.preventDefault()} onClick={addHl}
+            aria-label="Highlight selection" style={{
+            pointerEvents: "auto", display: "flex", alignItems: "center", gap: 8,
+            background: P.accent, color: P.bg, border: "none", borderRadius: 22,
+            padding: "12px 20px", fontSize: 14, fontWeight: 700, cursor: "pointer",
+            letterSpacing: "-0.2px", boxShadow: "0 6px 22px rgba(46,54,40,0.25)",
+          }}>
+            <Ico d={ICONS.highlighter} color={P.bg} size={16} strokeWidth={2} /> Highlight
+          </button>
+        </div>
+      )}
+
+      {/* Tapped an existing highlight → copy or remove it. */}
+      {!sel && hlMenu && (() => {
+        const h = (item.highlights || []).find((x) => String(x.id) === hlMenu);
+        if (!h) return null;
+        return (
+          <div style={{
+            position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 60,
+            display: "flex", justifyContent: "center",
+            padding: "0 16px calc(env(safe-area-inset-bottom, 0px) + 26px)",
+          }}>
+            <div style={{
+              display: "flex", gap: 6, alignItems: "center", flex: 1, maxWidth: 420,
+              background: P.surface, border: `1px solid ${P.border}`, borderRadius: 14,
+              padding: "10px 12px", boxShadow: "0 6px 22px rgba(46,54,40,0.25)",
+            }}>
+              <Ico d={ICONS.highlighter} color={P.accent} size={15} />
+              <span style={{
+                color: P.mutedLight, fontSize: 13, flex: 1, minWidth: 0,
+                overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+                fontStyle: "italic",
+              }}>{h.text}</span>
+              <button onClick={() => copyHl(h)} title="Copy highlight" aria-label="Copy highlight"
+                style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+                {hlCopied
+                  ? <Ico d={ICONS.check} color={P.accent} size={16} />
+                  : <Ico d={ICONS.copy} color={P.mutedLight} size={16} />}
+              </button>
+              <button onClick={() => { onRemoveHighlight(h.id); setHlMenu(null); }}
+                title="Remove highlight" aria-label="Remove highlight"
+                style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+                <Ico d={ICONS.trash} color={P.danger} size={16} />
+              </button>
+              <button onClick={() => setHlMenu(null)} aria-label="Close highlight menu"
+                style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+                <Ico d={ICONS.x} color={P.muted} size={15} />
+              </button>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -1061,6 +1434,12 @@ function Card({ item, cats, onClick, onSetCategory, onArchive, onRestore }) {
         <span style={{ color: P.muted, fontSize: 12 }}>{timeAgo(item.savedAt)}</span>
         <span style={{ color: P.border }}>·</span>
         <span style={{ color: P.muted, fontSize: 12 }}>{item.readTime} min read</span>
+        {item.pendingExtract && (
+          <>
+            <span style={{ color: P.border }}>·</span>
+            <span style={{ color: P.mutedLight, fontSize: 12 }}>text pending</span>
+          </>
+        )}
         {pct > 0 && (
           <>
             <span style={{ color: P.border }}>·</span>
@@ -1103,7 +1482,10 @@ function Empty({ view, filtered, archive, searching }) {
     ? <Ico d={ICONS.search} color={P.muted} size={40} />
     : view === "quotes"
     ? <span style={{ color: P.muted, fontSize: 44, fontFamily: "Georgia, serif" }}>“”</span>
-    : <Ico d={archive ? ICONS.archive : view === "sites" ? ICONS.globe : view === "links" ? ICONS.link : ICONS.bookmark}
+    : <Ico d={archive ? ICONS.archive
+        : view === "highlights" ? ICONS.highlighter
+        : view === "sites" ? ICONS.globe
+        : view === "links" ? ICONS.link : ICONS.bookmark}
         color={P.muted} size={40} />;
   const [title, hint] =
     searching ? ["No matches", "Try different words — search covers titles and full article text."] :
@@ -1112,6 +1494,7 @@ function Empty({ view, filtered, archive, searching }) {
       : ["Archive is empty", "Archive a read article from its card or the reader."]) :
     filtered ? ["Nothing here", "Try a different filter."] :
     view === "quotes" ? ["No quotes yet", "Tap + to save a line you love."] :
+    view === "highlights" ? ["No highlights yet", "Select a passage while reading and tap Highlight — it lands here."] :
     view === "sites" ? ["No websites yet", "Tap + to bookmark a site worth keeping."] :
     view === "links" ? ["No links yet", "Tap + to save a link."] :
     ["Nothing saved yet", "Tap + to save a URL or clip some text."];
@@ -1218,7 +1601,7 @@ function AuthScreen({ onSkip }) {
     }}>
       <style>{`*{box-sizing:border-box}textarea,input{outline:none}input::placeholder{color:${P.muted}}@keyframes spin{to{transform:rotate(360deg)}}`}</style>
       <div style={{ width: "100%", maxWidth: 380 }}>
-        <h1 style={{ margin: "0 0 6px", fontSize: 26, fontWeight: 800, letterSpacing: "-0.5px" }}>Read Later</h1>
+        <h1 style={{ margin: "0 0 6px", fontSize: 26, fontWeight: 700, letterSpacing: "-0.2px", fontFamily: SERIF }}>Read Later</h1>
         <p style={{ color: P.muted, fontSize: 14, lineHeight: 1.6, margin: "0 0 26px" }}>
           {stage === "email"
             ? "Sign in with your email and your saves follow you across devices."
@@ -1314,7 +1697,7 @@ function AccountSheet({ email, syncState, onSyncNow, onSignOut, onClose }) {
 
   return (
     <div style={{
-      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 120,
+      position: "fixed", inset: 0, background: "rgba(38,45,33,0.42)", zIndex: 120,
       display: "flex", flexDirection: "column", justifyContent: "flex-end",
     }}>
       <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "22px 20px 44px" }}>
@@ -1405,6 +1788,7 @@ export default function App() {
   const [showAdd, setShowAdd] = useState(false);
   const [prefillUrl, setPrefillUrl] = useState("");
   const [reading, setReading] = useState(null);
+  const [hlTarget, setHlTarget] = useState(null); // highlight to scroll to when the reader opens
   const [readFilter, setReadFilter] = useState("all"); // "all" | "unread" | "read"
   const [searching, setSearching] = useState(false);
   const [q, setQ] = useState("");
@@ -1461,6 +1845,10 @@ export default function App() {
   const runFullSync = async () => {
     const engine = engineRef.current;
     if (!engine || !loaded || engine.busy) return;
+    // Offline attempts can only fail — skip them quietly (the reconnect
+    // effect below syncs the moment the connection returns) so the Account
+    // sheet doesn't show a scary "sync failed" for airplane mode.
+    if (navigator.onLine === false) return;
     setSyncState((s) => ({ ...s, status: "syncing", error: "" }));
     try {
       const res = await engine.fullSync(stateRef.current);
@@ -1502,6 +1890,7 @@ export default function App() {
     const attempt = async () => {
       const engine = engineRef.current;
       if (!engine) return;
+      if (navigator.onLine === false) return; // reconnect sync will carry it
       if (engine.busy) { pushTimer.current = setTimeout(attempt, 2000); return; }
       try {
         const res = await engine.pushChanges(stateRef.current);
@@ -1515,6 +1904,68 @@ export default function App() {
     pushTimer.current = setTimeout(attempt, 1500);
     return () => clearTimeout(pushTimer.current);
   }, [items, quotes, sites, links, cats, siteCats, loaded, userId]);
+
+  // Links saved offline carry pendingExtract — pull their article text as
+  // soon as we can reach the server (app open, or the connection returning).
+  // "offline" stops the pass (still unreachable, the next online event
+  // retries); "failed" clears the flag — the server answered, retrying
+  // won't extract a paywall.
+  const extracting = useRef(false);
+  const retryPendingExtracts = async () => {
+    if (extracting.current || navigator.onLine === false) return;
+    extracting.current = true;
+    try {
+      const pend = (stateRef.current.items || []).filter((i) => i.pendingExtract && i.url);
+      for (const it of pend) {
+        const r = await extractArticle(it.url);
+        if (r.status === "offline") break;
+        const a = r.article;
+        if (a && a.content) warmArticleImages(a.content);
+        setItems((p) => p.map((x) => x.id !== it.id ? x : {
+          ...x,
+          pendingExtract: false,
+          ...(a ? {
+            title: a.title || x.title,
+            byline: a.byline || "",
+            siteName: a.siteName || "",
+            content: a.content || "",
+            summary: a.excerpt || "",
+            readTime: readTime(a.textContent || x.title),
+            extracted: !!a.content,
+          } : {}),
+        }));
+      }
+    } finally {
+      extracting.current = false;
+    }
+  };
+
+  const online = useOnline();
+
+  // Reconnect: finish offline saves, then sync. Also runs once after load —
+  // the app may have been opened, used, and closed entirely offline last time.
+  useEffect(() => {
+    if (!loaded || !online) return;
+    retryPendingExtracts();
+  }, [loaded, online]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!loaded || !online || !userId) return;
+    runFullSync();
+  }, [online]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Warm the SW image cache for everything still on the reading list, so
+  // articles saved on other devices (or before this build) read whole
+  // offline too. The SW skips URLs it already has — repeat runs are cheap.
+  useEffect(() => {
+    if (!loaded || !online) return;
+    const id = setTimeout(() => {
+      for (const i of stateRef.current.items) {
+        if (!i.archive && i.content) warmArticleImages(i.content);
+      }
+    }, 4000); // let first paint + sync go first
+    return () => clearTimeout(id);
+  }, [loaded, online]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const skipLogin = () => {
     try { localStorage.setItem("rl_skip_login", "1"); } catch { /* ignore */ }
@@ -1532,7 +1983,7 @@ export default function App() {
     Promise.all([loadItems(), loadCategories(), loadQuotes(), loadSites(), loadLinks(), loadSiteCats(), loadLegacySiteTags()])
       .then(([storedItems, storedCats, storedQuotes, storedSites, storedLinks, storedSiteCats, legacyTags]) => {
         setItems(storedItems);
-        if (storedCats) setCats(warmCats(storedCats));
+        if (storedCats) setCats(botanicalCats(storedCats));
         setQuotes(storedQuotes);
         setLinks(storedLinks);
         // Website categories: the new store wins; else the legacy tag set
@@ -1540,7 +1991,7 @@ export default function App() {
         // Either way "Other" must exist — it's the fallback bucket.
         let sc = storedSiteCats || legacyTags;
         if (sc) {
-          sc = warmCats(sc);
+          sc = botanicalCats(sc);
           if (!sc.some((c) => c.name === FALLBACK_CAT)) sc = [...sc, { name: FALLBACK_CAT, color: OTHER_COLOR }];
           setSiteCats(sc);
         } else {
@@ -1600,6 +2051,7 @@ export default function App() {
     setItems(p => [item, ...p]);
     setShowAdd(false); setPrefillUrl("");
     setArchiveMode(false); // a fresh save lands in the main list — show it
+    if (item.content) warmArticleImages(item.content); // readable offline right away
   };
   const del = (id) => { setItems(p => p.filter(i => i.id !== id)); setReading(null); };
   const saveQuote = (q) => { setQuotes(p => [q, ...p]); setShowAdd(false); };
@@ -1644,6 +2096,20 @@ export default function App() {
       if ((i.progress || 0) === progress && i.read === read) return p;
       return p.map(x => x.id === id ? { ...x, progress, read } : x);
     });
+  };
+
+  // Highlights live on their article item, so they persist and sync for free.
+  const addHighlight = (id, hl) => {
+    setItems(p => p.map(i => i.id === id ? { ...i, highlights: [...(i.highlights || []), hl] } : i));
+  };
+  const removeHighlight = (id, hlId) => {
+    setItems(p => p.map(i => i.id === id ? { ...i, highlights: (i.highlights || []).filter(h => h.id !== hlId) } : i));
+  };
+  // Opening from the Highlights tab targets a passage; opening from a card
+  // must clear any stale target or the reader would jump to it.
+  const openReader = (id, target = null) => {
+    setReading(id);
+    setHlTarget(target);
   };
 
   const addCategory = (name) => {
@@ -1725,6 +2191,17 @@ export default function App() {
   const unread = active.filter(i => !i.read).length;
   const readingItem = reading ? items.find(i => i.id === reading) : null;
 
+  // Every highlight across every article (archive included), newest first,
+  // carrying enough of its article to render and reopen.
+  const allHighlights = useMemo(() =>
+    items
+      .flatMap(i => (i.highlights || []).map(h => ({ ...h, itemId: i.id, itemTitle: i.title })))
+      .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)),
+  [items]);
+  const shownHighlights = terms.length
+    ? allHighlights.filter(h => matchesTerms(`${h.text} ${h.itemTitle}`.toLowerCase(), terms))
+    : allHighlights;
+
   // Website category filter: counts per category, article-style. The bar is
   // always visible on the Websites tab — every site has a category.
   const siteCatCounts = {};
@@ -1777,6 +2254,7 @@ export default function App() {
         .rl-article hr{border:none;border-top:1px solid ${P.border};margin:1.6em 0}
         .rl-article table{border-collapse:collapse;width:100%;font-size:14px;display:block;overflow-x:auto}
         .rl-article td,.rl-article th{border:1px solid ${P.border};padding:7px 10px;text-align:left}
+        mark.rl-hl{background:${P.accent}3D;color:${P.text};border-radius:3px;padding:0 1px;cursor:pointer}
       `}</style>
 
       {/* Header */}
@@ -1787,11 +2265,18 @@ export default function App() {
       }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
           <div>
-            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800, letterSpacing: "-0.5px", color: P.text }}>Read Later</h1>
+            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700, letterSpacing: "-0.2px", color: P.text, fontFamily: SERIF, display: "flex", alignItems: "center", gap: 7 }}>Read Later <Ico d={ICONS.leaf} color={P.accent} size={15} strokeWidth={1.8} /></h1>
             <p style={{ margin: 0, color: P.muted, fontSize: 12, marginTop: 1 }}>
+              {!online && (
+                <span style={{ color: P.mutedLight, fontWeight: 600 }}>
+                  offline — saves still readable
+                  <span style={{ color: P.border }}> · </span>
+                </span>
+              )}
               {terms.length
                 ? (() => {
                     const n = view === "quotes" ? shownQuotes.length
+                      : view === "highlights" ? shownHighlights.length
                       : view === "sites" ? shownSites.length
                       : view === "links" ? shownLinks.length
                       : filtered.length;
@@ -1799,6 +2284,8 @@ export default function App() {
                   })()
                 : view === "quotes"
                 ? `${quotes.length} ${quotes.length === 1 ? "quote" : "quotes"}`
+                : view === "highlights"
+                ? `${allHighlights.length} ${allHighlights.length === 1 ? "highlight" : "highlights"}`
                 : view === "sites"
                 ? `${sites.length} ${sites.length === 1 ? "website" : "websites"}`
                 : view === "links"
@@ -1873,7 +2360,7 @@ export default function App() {
           marginBottom: view === "articles" || view === "sites" || searching ? 10 : 0,
           overflowX: "auto", scrollbarWidth: "none",
         }}>
-          {[["articles", "Articles"], ["quotes", "Quotes"], ["sites", "Websites"], ["links", "Links"]].map(([key, label]) => {
+          {[["articles", "Articles"], ["highlights", "Highlights"], ["quotes", "Quotes"], ["sites", "Websites"], ["links", "Links"]].map(([key, label]) => {
             const active = view === key;
             return (
               <button key={key} onClick={() => setView(key)} style={{
@@ -1981,6 +2468,14 @@ export default function App() {
                     onEdit={() => setEditingQuote(q)}
                     onDelete={() => delQuote(q.id)} />
                 )))
+          : view === "highlights"
+          ? (shownHighlights.length === 0
+              ? <Empty view="highlights" searching={terms.length > 0} />
+              : shownHighlights.map(h => (
+                  <HighlightCard key={`${h.itemId}:${h.id}`} hl={h}
+                    onOpen={() => openReader(h.itemId, h.id)}
+                    onDelete={() => removeHighlight(h.itemId, h.id)} />
+                )))
           : view === "sites"
           ? (shownSites.length === 0
               ? <Empty view="sites" filtered={siteCat !== "All"} searching={terms.length > 0} />
@@ -2003,7 +2498,7 @@ export default function App() {
                   filtered={archiveMode ? archFilter !== "All" : (cat !== "All" || readFilter !== "all")} />
               : filtered.map(item => (
                   <Card key={item.id} item={item} cats={cats}
-                    onClick={() => setReading(item.id)}
+                    onClick={() => openReader(item.id)}
                     onSetCategory={(c) => setItemCategory(item.id, c)}
                     onArchive={(kind) => archiveItem(item.id, kind)}
                     onRestore={() => restoreItem(item.id)} />
@@ -2016,8 +2511,11 @@ export default function App() {
           key={readingItem.id}
           item={readingItem}
           cats={cats}
-          onClose={() => setReading(null)}
+          onClose={() => { setReading(null); setHlTarget(null); }}
           onProgress={(f) => setItemProgress(readingItem.id, f)}
+          onAddHighlight={(hl) => addHighlight(readingItem.id, hl)}
+          onRemoveHighlight={(hlId) => removeHighlight(readingItem.id, hlId)}
+          scrollToHl={hlTarget}
           onToggleRead={() => toggleRead(readingItem.id)}
           onDelete={() => del(readingItem.id)}
           onSetCategory={(c) => setItemCategory(readingItem.id, c)}
