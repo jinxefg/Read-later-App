@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import DOMPurify from "dompurify";
 import {
   loadItems, saveItems, loadCategories, saveCategories,
@@ -97,6 +97,22 @@ function readTime(text) {
   return Math.max(1, Math.round(text.trim().split(/\s+/).length / 200));
 }
 
+// Article HTML → plain text for search. Tag-stripping by regex is fine here:
+// the content is DOMPurify-sanitized on render, this only feeds matching.
+function stripHtml(html) {
+  return html
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&(amp|lt|gt|quot|#0?39|nbsp);/g, " ");
+}
+
+// Every term must appear somewhere (AND search) — matches how people narrow.
+function searchTerms(q) {
+  return q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+function matchesTerms(text, terms) {
+  return terms.every((t) => text.includes(t));
+}
+
 // "google.com" pasted without a scheme is still obviously a URL — add
 // https:// so bookmarks work as tap targets.
 function normalizeUrl(url) {
@@ -179,6 +195,7 @@ const ICONS = {
   restore: ["M21 8v11a2 2 0 01-2 2H5a2 2 0 01-2-2V8", "M1 3h22v5H1z", "M12 18v-6", "M9 15l3 3 3-3"],
   globe: ["M12 2a10 10 0 100 20 10 10 0 000-20z", "M2 12h20", "M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"],
   user: ["M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2", "M12 3a4 4 0 100 8 4 4 0 000-8z"],
+  search: ["M11 4a7 7 0 100 14 7 7 0 000-14z", "M21 21l-4.35-4.35"],
 };
 
 // ── Spinner ───────────────────────────────────────────────────────────────────
@@ -794,11 +811,45 @@ function BookmarkCard({ item, onEdit, onDelete, cats, onSetCategory }) {
 }
 
 // ── Reader ────────────────────────────────────────────────────────────────────
-function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, onManage, onArchive, onRestore }) {
+function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, onManage, onArchive, onRestore, onProgress }) {
   const cc = catColor(cats, item.category);
   const [copied, setCopied] = useState(false);
   const [pickingCat, setPickingCat] = useState(false);
   const [archiving, setArchiving] = useState(false);
+
+  // Reading progress: track the scroll fraction while reading, commit it when
+  // the reader closes or the app goes to the background (phone lock, app
+  // switch) — not on every scroll tick, which would thrash storage + sync.
+  const scrollRef = useRef(null);
+  const progRef = useRef(item.progress || 0);
+
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const max = el.scrollHeight - el.clientHeight;
+    if (max > 0) progRef.current = Math.min(1, Math.max(0, el.scrollTop / max));
+  };
+
+  // Drop back exactly where she left off. A fraction of the scrollable height
+  // (not a pixel offset) so it survives different screens and font metrics.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !item.progress) return;
+    const id = requestAnimationFrame(() => {
+      const max = el.scrollHeight - el.clientHeight;
+      if (max > 0) el.scrollTop = item.progress * max;
+    });
+    return () => cancelAnimationFrame(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const commit = () => onProgress(progRef.current);
+    const onVis = () => { if (document.visibilityState === "hidden") commit(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => { document.removeEventListener("visibilitychange", onVis); commit(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleShare = async () => {
     if (navigator.share) {
@@ -812,7 +863,8 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
   };
 
   return (
-    <div style={{ position: "fixed", inset: 0, background: P.bg, zIndex: 50, overflowY: "auto" }}>
+    <div ref={scrollRef} onScroll={onScroll}
+      style={{ position: "fixed", inset: 0, background: P.bg, zIndex: 50, overflowY: "auto" }}>
       <div style={{
         position: "sticky", top: 0, background: P.bg + "EE",
         backdropFilter: "blur(10px)", borderBottom: `1px solid ${P.border}`,
@@ -936,6 +988,10 @@ function Card({ item, cats, onClick, onSetCategory, onArchive, onRestore }) {
   const [picking, setPicking] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const archLabel = item.archive && (ARCHIVE_KINDS.find(k => k.kind === item.archive) || {}).label;
+  // In-progress marker: only meaningful mid-read — finished articles flip to
+  // read (which has its own badge) and barely-started ones stay clean.
+  const pct = !item.read && item.progress > 0.02 && item.progress < 0.98
+    ? Math.round(item.progress * 100) : 0;
   return (
     <div onClick={onClick} style={{
       background: P.card, borderRadius: 14, padding: "15px 16px", marginBottom: 10,
@@ -1005,6 +1061,12 @@ function Card({ item, cats, onClick, onSetCategory, onArchive, onRestore }) {
         <span style={{ color: P.muted, fontSize: 12 }}>{timeAgo(item.savedAt)}</span>
         <span style={{ color: P.border }}>·</span>
         <span style={{ color: P.muted, fontSize: 12 }}>{item.readTime} min read</span>
+        {pct > 0 && (
+          <>
+            <span style={{ color: P.border }}>·</span>
+            <span style={{ color: P.accent, fontSize: 12, fontWeight: 600 }}>{pct}%</span>
+          </>
+        )}
         {item.archive ? (
           <button title="Restore to reading list" aria-label="Restore to reading list"
             onClick={(e) => { e.stopPropagation(); onRestore(); }}
@@ -1026,16 +1088,25 @@ function Card({ item, cats, onClick, onSetCategory, onArchive, onRestore }) {
           </button>
         )}
       </div>
+
+      {pct > 0 && (
+        <div style={{ height: 3, background: P.border, borderRadius: 2, marginTop: 10, overflow: "hidden" }}>
+          <div style={{ width: `${pct}%`, height: "100%", background: P.accent, borderRadius: 2 }} />
+        </div>
+      )}
     </div>
   );
 }
 
-function Empty({ view, filtered, archive }) {
-  const icon = view === "quotes"
+function Empty({ view, filtered, archive, searching }) {
+  const icon = searching
+    ? <Ico d={ICONS.search} color={P.muted} size={40} />
+    : view === "quotes"
     ? <span style={{ color: P.muted, fontSize: 44, fontFamily: "Georgia, serif" }}>“”</span>
     : <Ico d={archive ? ICONS.archive : view === "sites" ? ICONS.globe : view === "links" ? ICONS.link : ICONS.bookmark}
         color={P.muted} size={40} />;
   const [title, hint] =
+    searching ? ["No matches", "Try different words — search covers titles and full article text."] :
     archive ? (filtered
       ? ["Nothing here", "Try the other archive filter."]
       : ["Archive is empty", "Archive a read article from its card or the reader."]) :
@@ -1334,7 +1405,9 @@ export default function App() {
   const [showAdd, setShowAdd] = useState(false);
   const [prefillUrl, setPrefillUrl] = useState("");
   const [reading, setReading] = useState(null);
-  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [readFilter, setReadFilter] = useState("all"); // "all" | "unread" | "read"
+  const [searching, setSearching] = useState(false);
+  const [q, setQ] = useState("");
   const [managingCats, setManagingCats] = useState(false);
   const [managingSiteCats, setManagingSiteCats] = useState(false);
   const [editingQuote, setEditingQuote] = useState(null); // quote being edited, or null
@@ -1558,6 +1631,20 @@ export default function App() {
   const setItemCategory = (id, category) => {
     setItems(p => p.map(i => i.id === id ? { ...i, category } : i));
   };
+  // Reading progress lands here when the reader closes or backgrounds.
+  // Reaching the end marks the article read — finishing IS reading it.
+  // Returning the same array when nothing changed keeps storage + sync quiet.
+  const setItemProgress = (id, fraction) => {
+    setItems(p => {
+      const i = p.find(x => x.id === id);
+      if (!i) return p;
+      const done = fraction >= 0.98;
+      const progress = done ? 1 : fraction < 0.02 ? 0 : Math.round(fraction * 1000) / 1000;
+      const read = i.read || done;
+      if ((i.progress || 0) === progress && i.read === read) return p;
+      return p.map(x => x.id === id ? { ...x, progress, read } : x);
+    });
+  };
 
   const addCategory = (name) => {
     // Keep "Other" last — it's the fallback bucket, reads better at the end.
@@ -1610,11 +1697,28 @@ export default function App() {
   const archCounts = { revisit: 0, history: 0 };
   for (const i of archived) if (i.archive in archCounts) archCounts[i.archive]++;
 
-  const filtered = archiveMode
+  // Full-text search: title + byline + summary + clipped text + article body.
+  // Indexed once per items change — stripping HTML per keystroke would crawl.
+  const searchIndex = useMemo(() => {
+    const m = new Map();
+    for (const i of items) {
+      m.set(i.id, [i.title, i.byline, i.summary, i.raw, i.content ? stripHtml(i.content) : ""]
+        .filter(Boolean).join(" ").toLowerCase());
+    }
+    return m;
+  }, [items]);
+
+  const terms = searching ? searchTerms(q) : [];
+
+  // A live search cuts across everything — active AND archived, all
+  // categories — that's the point of search. Filters apply otherwise.
+  const filtered = terms.length
+    ? items.filter(i => matchesTerms(searchIndex.get(i.id) || "", terms))
+    : archiveMode
     ? archived.filter(i => archFilter === "All" || i.archive === archFilter)
     : active.filter(i => {
         const cm = cat === "All" || i.category === cat;
-        const rm = !unreadOnly || !i.read;
+        const rm = readFilter === "all" || (readFilter === "unread" ? !i.read : i.read);
         return cm && rm;
       });
 
@@ -1625,7 +1729,18 @@ export default function App() {
   // always visible on the Websites tab — every site has a category.
   const siteCatCounts = {};
   for (const s of sites) siteCatCounts[s.category] = (siteCatCounts[s.category] || 0) + 1;
-  const shownSites = sites.filter(s => siteCat === "All" || s.category === siteCat);
+
+  // The search box follows the open tab: articles get full text, the other
+  // tabs match what their cards show.
+  const shownQuotes = terms.length
+    ? quotes.filter(x => matchesTerms(`${x.text} ${x.by || ""}`.toLowerCase(), terms))
+    : quotes;
+  const shownSites = terms.length
+    ? sites.filter(s => matchesTerms(`${s.title} ${s.url} ${s.note || ""} ${s.category || ""}`.toLowerCase(), terms))
+    : sites.filter(s => siteCat === "All" || s.category === siteCat);
+  const shownLinks = terms.length
+    ? links.filter(l => matchesTerms(`${l.title} ${l.url} ${l.note || ""}`.toLowerCase(), terms))
+    : links;
 
   // Until the stored session is known, render just the backdrop — flashing
   // the login screen at an already-signed-in user would look broken.
@@ -1674,7 +1789,15 @@ export default function App() {
           <div>
             <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800, letterSpacing: "-0.5px", color: P.text }}>Read Later</h1>
             <p style={{ margin: 0, color: P.muted, fontSize: 12, marginTop: 1 }}>
-              {view === "quotes"
+              {terms.length
+                ? (() => {
+                    const n = view === "quotes" ? shownQuotes.length
+                      : view === "sites" ? shownSites.length
+                      : view === "links" ? shownLinks.length
+                      : filtered.length;
+                    return `${n} ${n === 1 ? "match" : "matches"}`;
+                  })()
+                : view === "quotes"
                 ? `${quotes.length} ${quotes.length === 1 ? "quote" : "quotes"}`
                 : view === "sites"
                 ? `${sites.length} ${sites.length === 1 ? "website" : "websites"}`
@@ -1699,14 +1822,27 @@ export default function App() {
                   size={14} />
               </button>
             )}
+            <button onClick={() => { setSearching(v => !v); setQ(""); }}
+              title="Search" aria-label="Search" style={{
+              background: searching ? P.accentSoft : P.pill,
+              border: `1px solid ${searching ? P.accent + "66" : "transparent"}`,
+              color: searching ? P.accent : P.muted,
+              borderRadius: 8, padding: "6px 11px", fontSize: 12, fontWeight: 600, cursor: "pointer",
+            }}>
+              <Ico d={ICONS.search} color={searching ? P.accent : P.muted} size={14} />
+            </button>
             {view === "articles" && !archiveMode && (
-              <button onClick={() => setUnreadOnly(v => !v)} title="Unread only" style={{
-                background: unreadOnly ? P.accentSoft : P.pill,
-                border: `1px solid ${unreadOnly ? P.accent + "66" : "transparent"}`,
-                color: unreadOnly ? P.accent : P.muted,
+              <button
+                onClick={() => setReadFilter(f => f === "all" ? "unread" : f === "unread" ? "read" : "all")}
+                title="Filter: all / unread / read" aria-label="Filter: all / unread / read" style={{
+                background: readFilter !== "all" ? P.accentSoft : P.pill,
+                border: `1px solid ${readFilter !== "all" ? P.accent + "66" : "transparent"}`,
+                color: readFilter !== "all" ? P.accent : P.muted,
                 borderRadius: 8, padding: "6px 11px", fontSize: 12, fontWeight: 600, cursor: "pointer",
+                display: "flex", alignItems: "center", gap: 5,
               }}>
-                <Ico d={ICONS.eye} color={unreadOnly ? P.accent : P.muted} size={14} />
+                <Ico d={ICONS.eye} color={readFilter !== "all" ? P.accent : P.muted} size={14} />
+                {readFilter !== "all" && (readFilter === "unread" ? "Unread" : "Read")}
               </button>
             )}
             {view === "articles" && (
@@ -1734,7 +1870,7 @@ export default function App() {
         {/* View switcher: articles / quotes / websites / links */}
         <div style={{
           display: "flex", gap: 5,
-          marginBottom: view === "articles" || view === "sites" ? 10 : 0,
+          marginBottom: view === "articles" || view === "sites" || searching ? 10 : 0,
           overflowX: "auto", scrollbarWidth: "none",
         }}>
           {[["articles", "Articles"], ["quotes", "Quotes"], ["sites", "Websites"], ["links", "Links"]].map(([key, label]) => {
@@ -1751,8 +1887,26 @@ export default function App() {
           })}
         </div>
 
+        {/* Search bar takes the filter row's spot — search cuts across filters */}
+        {searching && (
+          <div style={{ display: "flex", gap: 8, alignItems: "center", paddingBottom: 2 }}>
+            <input autoFocus value={q} onChange={(e) => setQ(e.target.value)}
+              placeholder={view === "articles" ? "Search titles and article text…" : "Search…"}
+              aria-label="Search"
+              style={{
+                flex: 1, minWidth: 0, background: P.pill, border: `1px solid ${P.border}`,
+                borderRadius: 10, padding: "8px 12px", color: P.text, fontSize: 14,
+                boxSizing: "border-box", fontFamily: "inherit",
+              }} />
+            <button onClick={() => { setSearching(false); setQ(""); }} aria-label="Close search"
+              style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+              <Ico d={ICONS.x} color={P.muted} size={16} />
+            </button>
+          </div>
+        )}
+
         {/* Articles tab: category pills, or archive filters when browsing it */}
-        {view === "articles" && (
+        {view === "articles" && !searching && (
           <div style={{ display: "flex", gap: 5, overflowX: "auto", scrollbarWidth: "none", paddingBottom: 2 }}>
             {archiveMode
               ? [["All", archived.length], ["revisit", archCounts.revisit], ["history", archCounts.history]].map(([key, n]) => {
@@ -1792,7 +1946,7 @@ export default function App() {
         )}
 
         {/* Websites tab: category pills, exactly like the articles bar */}
-        {view === "sites" && (
+        {view === "sites" && !searching && (
           <div style={{ display: "flex", gap: 5, overflowX: "auto", scrollbarWidth: "none", paddingBottom: 2 }}>
             {["All", ...siteCats.map(c => c.name)].map(c => {
               const n = c === "All" ? sites.length : (siteCatCounts[c] || 0);
@@ -1820,16 +1974,16 @@ export default function App() {
       {/* List */}
       <div style={{ padding: "12px 14px 100px" }}>
         {view === "quotes"
-          ? (quotes.length === 0
-              ? <Empty view="quotes" />
-              : quotes.map(q => (
+          ? (shownQuotes.length === 0
+              ? <Empty view="quotes" searching={terms.length > 0} />
+              : shownQuotes.map(q => (
                   <QuoteCard key={q.id} quote={q}
                     onEdit={() => setEditingQuote(q)}
                     onDelete={() => delQuote(q.id)} />
                 )))
           : view === "sites"
           ? (shownSites.length === 0
-              ? <Empty view="sites" filtered={siteCat !== "All"} />
+              ? <Empty view="sites" filtered={siteCat !== "All"} searching={terms.length > 0} />
               : shownSites.map(s => (
                   <BookmarkCard key={s.id} item={s} cats={siteCats}
                     onEdit={() => setEditingSite(s)}
@@ -1837,16 +1991,16 @@ export default function App() {
                     onSetCategory={(c) => setSiteCategory(s.id, c)} />
                 )))
           : view === "links"
-          ? (links.length === 0
-              ? <Empty view="links" />
-              : links.map(l => (
+          ? (shownLinks.length === 0
+              ? <Empty view="links" searching={terms.length > 0} />
+              : shownLinks.map(l => (
                   <BookmarkCard key={l.id} item={l}
                     onEdit={() => setEditingLink(l)}
                     onDelete={() => delLink(l.id)} />
                 )))
           : (filtered.length === 0
-              ? <Empty view="articles" archive={archiveMode}
-                  filtered={archiveMode ? archFilter !== "All" : (cat !== "All" || unreadOnly)} />
+              ? <Empty view="articles" archive={archiveMode} searching={terms.length > 0}
+                  filtered={archiveMode ? archFilter !== "All" : (cat !== "All" || readFilter !== "all")} />
               : filtered.map(item => (
                   <Card key={item.id} item={item} cats={cats}
                     onClick={() => setReading(item.id)}
@@ -1859,9 +2013,11 @@ export default function App() {
 
       {readingItem && (
         <Reader
+          key={readingItem.id}
           item={readingItem}
           cats={cats}
           onClose={() => setReading(null)}
+          onProgress={(f) => setItemProgress(readingItem.id, f)}
           onToggleRead={() => toggleRead(readingItem.id)}
           onDelete={() => del(readingItem.id)}
           onSetCategory={(c) => setItemCategory(readingItem.id, c)}
