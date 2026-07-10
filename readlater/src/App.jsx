@@ -1054,14 +1054,33 @@ function Empty({ view, filtered, archive }) {
 }
 
 // ── Auth screen ──────────────────────────────────────────────────────────────
-// Magic-link login: type an email, get a link + a 6-digit code. Clicking the
-// link signs in via the URL hash; typing the code works even when the link's
-// redirect is blocked (e.g. Vercel deployment protection eats the hash) — so
-// neither Supabase URL config nor hosting quirks can lock her out.
+// Two ways in: magic-link email (link + 6-digit code — the code works even
+// when the link's redirect is blocked, e.g. Vercel deployment protection
+// eats the hash) or email + password. Passwords are set from the Account
+// sheet on a signed-in device, then skip email — and its send limits —
+// entirely on every device after.
+
+// Supabase auth failures leak API grammar ("invalid login credentials")
+// that reads like a stack trace on a phone screen — translate the ones a
+// person can act on.
+function friendlyAuthError(message) {
+  const text = String(message || "").toLowerCase();
+  if (text.includes("rate limit"))
+    return "The email service hit its hourly send limit — wait for it to reset, or sign in with your password instead (no email needed).";
+  if (text.includes("invalid login credentials"))
+    return "That email and password didn't match. Passwords are set from the Account sheet on a device that's already signed in.";
+  if (text.includes("password should be at least"))
+    return "Passwords need at least 6 characters.";
+  if (text.includes("failed to fetch") || text.includes("network"))
+    return "Couldn't reach the server — check your connection and try again.";
+  return message;
+}
+
 function AuthScreen({ onSkip }) {
   const [email, setEmail] = useState("");
-  const [stage, setStage] = useState("email"); // "email" | "code"
+  const [stage, setStage] = useState("email"); // "email" | "code" | "password"
   const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [sentAgain, setSentAgain] = useState(false);
@@ -1075,7 +1094,7 @@ function AuthScreen({ onSkip }) {
       options: { emailRedirectTo: window.location.origin },
     });
     setBusy(false);
-    if (error) { setErr(error.message); return; }
+    if (error) { setErr(friendlyAuthError(error.message)); return; }
     setStage("code");
     setSentAgain(!!again);
   };
@@ -1087,7 +1106,18 @@ function AuthScreen({ onSkip }) {
     const { error } = await supabase.auth.verifyOtp({ email: email.trim(), token, type: "email" });
     setBusy(false);
     // Success flips the app over via onAuthStateChange — nothing to do here.
-    if (error) setErr(/expired|invalid/i.test(error.message) ? "That code didn't work — check it or resend." : error.message);
+    if (error) setErr(/expired|invalid/i.test(error.message) ? "That code didn't work — check it or resend." : friendlyAuthError(error.message));
+  };
+
+  const signInWithPassword = async () => {
+    const em = email.trim();
+    if (!/^\S+@\S+\.\S+$/.test(em)) { setErr("That doesn't look like an email address."); return; }
+    if (!password) { setErr("Type your password."); return; }
+    setBusy(true); setErr("");
+    const { error } = await supabase.auth.signInWithPassword({ email: em, password });
+    setBusy(false);
+    // Success flips the app over via onAuthStateChange — nothing to do here.
+    if (error) setErr(friendlyAuthError(error.message));
   };
 
   const inp = {
@@ -1120,7 +1150,9 @@ function AuthScreen({ onSkip }) {
         <h1 style={{ margin: "0 0 6px", fontSize: 26, fontWeight: 800, letterSpacing: "-0.5px" }}>Read Later</h1>
         <p style={{ color: P.muted, fontSize: 14, lineHeight: 1.6, margin: "0 0 26px" }}>
           {stage === "email"
-            ? "Sign in with your email and your saves follow you across devices — no password to remember."
+            ? "Sign in with your email and your saves follow you across devices."
+            : stage === "password"
+            ? "Sign in with the password you set from the Account sheet — no email needed."
             : <>Check <span style={{ color: P.mutedLight }}>{email.trim()}</span>{sentAgain ? " again" : ""} — tap the login link, or type the 6-digit code from the email here.</>}
         </p>
 
@@ -1133,6 +1165,29 @@ function AuthScreen({ onSkip }) {
             <button onClick={() => send()} disabled={busy} style={btn(busy)}>
               {busy ? <><Spin /> Sending…</> : "Email me a login link"}
             </button>
+            <div style={{ textAlign: "center", marginTop: 12 }}>
+              <button onClick={() => { setStage("password"); setErr(""); }} style={linkBtn}>
+                Sign in with a password instead
+              </button>
+            </div>
+          </>
+        ) : stage === "password" ? (
+          <>
+            <input type="email" autoComplete="email" inputMode="email" value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com" style={inp} />
+            <input type="password" autoComplete="current-password" value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && signInWithPassword()}
+              placeholder="Password" style={{ ...inp, marginTop: 8 }} />
+            <button onClick={signInWithPassword} disabled={busy} style={btn(busy)}>
+              {busy ? <><Spin /> Signing in…</> : "Sign in"}
+            </button>
+            <div style={{ textAlign: "center", marginTop: 12 }}>
+              <button onClick={() => { setStage("email"); setPassword(""); setErr(""); }} style={linkBtn}>
+                Email me a login link instead
+              </button>
+            </div>
           </>
         ) : (
           <>
@@ -1169,6 +1224,23 @@ function AccountSheet({ email, syncState, onSyncNow, onSignOut, onClose }) {
     : syncState.at ? `Synced ${timeAgo(syncState.at)} ago`
     : "Waiting for first sync";
 
+  // Password sign-in: set once here, then every device signs in with
+  // email + password — no emailed codes, no send limits.
+  const [newPassword, setNewPassword] = useState("");
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwErr, setPwErr] = useState("");
+  const [pwDone, setPwDone] = useState(false);
+
+  const setPasswordNow = async () => {
+    if (newPassword.length < 6) { setPwErr("Passwords need at least 6 characters."); return; }
+    setPwBusy(true); setPwErr(""); setPwDone(false);
+    const { error } = await supabase.auth.updateUser({ password: newPassword });
+    setPwBusy(false);
+    if (error) { setPwErr(friendlyAuthError(error.message)); return; }
+    setNewPassword("");
+    setPwDone(true);
+  };
+
   return (
     <div style={{
       position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 120,
@@ -1204,6 +1276,35 @@ function AccountSheet({ email, syncState, onSyncNow, onSignOut, onClose }) {
           width: "100%", padding: "13px 0", borderRadius: 12, border: `1px solid ${P.border}`,
           background: P.pill, color: P.text, fontWeight: 600, fontSize: 14, cursor: "pointer",
         }}>Sync now</button>
+
+        <div style={{ borderTop: `1px solid ${P.border}`, margin: "18px 0 14px" }} />
+        <p style={{ color: P.text, fontWeight: 700, fontSize: 14, margin: "0 0 6px" }}>Password sign-in</p>
+        <p style={{ color: P.muted, fontSize: 12, margin: "0 0 10px", lineHeight: 1.5 }}>
+          Set a password once and every device signs in with email + password —
+          no emailed codes, no send limits.
+        </p>
+        <div style={{ display: "flex", gap: 8 }}>
+          <input type="password" autoComplete="new-password" value={newPassword}
+            onChange={(e) => { setNewPassword(e.target.value); setPwDone(false); }}
+            onKeyDown={(e) => e.key === "Enter" && setPasswordNow()}
+            placeholder="New password"
+            style={{
+              flex: 1, minWidth: 0, background: P.bg, border: `1px solid ${P.border}`,
+              borderRadius: 10, padding: "11px 12px", color: P.text, fontSize: 14,
+              boxSizing: "border-box", fontFamily: "inherit",
+            }} />
+          <button onClick={setPasswordNow} disabled={pwBusy} style={{
+            padding: "0 16px", borderRadius: 10, border: `1px solid ${P.border}`,
+            background: P.pill, color: P.text, fontWeight: 600, fontSize: 13,
+            cursor: pwBusy ? "default" : "pointer", whiteSpace: "nowrap",
+          }}>{pwBusy ? "Saving…" : "Set password"}</button>
+        </div>
+        {pwErr && <p style={{ color: P.danger, fontSize: 12, margin: "8px 0 0", lineHeight: 1.5 }}>{pwErr}</p>}
+        {pwDone && <p style={{ color: P.accent, fontSize: 12, margin: "8px 0 0", lineHeight: 1.5 }}>
+          Password set — sign in with it on any device, no email needed.
+        </p>}
+        <div style={{ borderTop: `1px solid ${P.border}`, margin: "14px 0 14px" }} />
+
         <button onClick={onSignOut} style={{
           marginTop: 8, width: "100%", padding: "13px 0", borderRadius: 12, border: `1px solid ${P.border}`,
           background: "transparent", color: P.danger, fontWeight: 600, fontSize: 14, cursor: "pointer",
