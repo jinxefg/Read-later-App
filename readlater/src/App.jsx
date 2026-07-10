@@ -8,21 +8,23 @@ import {
 import { supabase, syncConfigured } from "./supabase";
 import { createSyncEngine } from "./sync";
 
-// Warm dark theme: espresso darks, cream text, terracotta accent, earthy
-// category colors (sage/amber/clay) — cozy paper-and-ink, no purple.
+// Botanical light theme: pressed-flower paper, shades of green — soft and
+// delicate. Ivory page, moss ink, sage accent; category colors are deep
+// leafy greens with a few dried-bloom companions (they render as text, so
+// each one keeps ~4:1 contrast on the ivory page). No purple.
 const P = {
-  bg: "#191512",
-  surface: "#211C17",
-  card: "#27211B",
-  border: "#3A3229",
-  accent: "#D08B6E",
-  accentDim: "#B47358",
-  accentSoft: "#31261F",
-  text: "#EFE9E1",
-  muted: "#8F857A",
-  mutedLight: "#B5AA9D",
-  pill: "#271F19",
-  danger: "#C98277",
+  bg: "#F4F3EA",        // warm paper ivory with a green cast
+  surface: "#ECECDF",   // deeper paper — wells, code blocks
+  card: "#FBFAF3",      // cards float a shade lighter than the page
+  border: "#DDDECB",    // pale leaf-vein
+  accent: "#5F7D55",    // soft moss
+  accentDim: "#4E6845", // pressed moss
+  accentSoft: "#E4EAD8", // pale leaf wash — active chip backgrounds
+  text: "#2E3628",      // deep moss ink
+  muted: "#818675",     // lichen
+  mutedLight: "#5F665A", // on a light page "more legible" means darker
+  pill: "#EBEADB",      // chip resting background
+  danger: "#AE5F51",    // dried rose-clay
 };
 
 // Categories are user-editable (add/rename/delete) and persisted alongside
@@ -30,47 +32,49 @@ const P = {
 // land there — so it can't be renamed or removed.
 const FALLBACK_CAT = "Other";
 const DEFAULT_CATEGORIES = [
-  { name: "Tech", color: "#D08B6E" }, { name: "Science", color: "#9CBB98" },
-  { name: "Business", color: "#D6B37C" }, { name: "Politics", color: "#C98277" },
-  { name: "Culture", color: "#D3A5A5" }, { name: "Health", color: "#8FBCAD" },
-  { name: FALLBACK_CAT, color: "#9A9186" },
+  { name: "Tech", color: "#5F7D55" }, { name: "Science", color: "#47786A" },
+  { name: "Business", color: "#7A6B33" }, { name: "Politics", color: "#AE5F51" },
+  { name: "Culture", color: "#A66B70" }, { name: "Health", color: "#4F8A57" },
+  { name: FALLBACK_CAT, color: "#6B6F60" },
 ];
 // Colors handed to new categories, first unused wins.
+// moss · eucalyptus · dried gold · clay rose · blossom · fern ·
+// rain blue · olive · bark · amber · meadow · dried herb
 const CAT_PALETTE = [
-  "#D08B6E", "#9CBB98", "#D6B37C", "#C98277", "#D3A5A5", "#8FBCAD",
-  "#8FA9B8", "#A9B78A", "#C9A288", "#B58B67", "#9FB3A3", "#D6C48F",
+  "#5F7D55", "#47786A", "#7A6B33", "#AE5F51", "#A66B70", "#4F8A57",
+  "#5A7A8C", "#6E7F3C", "#9B6B44", "#9C6F38", "#587F42", "#736D41",
 ];
-// Persisted categories may still carry colors from the two earlier palettes
-// (the original vivid one and the lavender-soft one) — remap them to their
-// warm equivalents once, on load. User-picked custom colors pass through.
-const WARM_COLOR_MAP = {
-  // vivid era                    // lavender era
-  "#9B6DFF": "#D08B6E",           "#A895DC": "#D08B6E",
-  "#34C78A": "#9CBB98",           "#85C9AB": "#9CBB98",
-  "#F5A623": "#D6B37C",           "#DDB77E": "#D6B37C",
-  "#E05A5A": "#C98277",           "#D2908B": "#C98277",
-  "#FF7EB3": "#D3A5A5",           "#E3A8C3": "#D3A5A5",
-  "#52CCCC": "#8FBCAD",           "#8CC5C5": "#8FBCAD",
-  "#6B6478": "#9A9186",           "#8A8496": "#9A9186",
-  "#5A8DE0": "#8FA9B8",           "#8FA8D8": "#8FA9B8",
-  "#B8CC52": "#A9B78A",           "#BDC98B": "#A9B78A",
-  "#E08A5A": "#C9A288",           "#D9A183": "#C9A288",
-  "#C77DFF": "#B58B67",           "#C3A2DE": "#B58B67",
-  "#4AC7A0": "#9FB3A3",           "#8BC5AF": "#9FB3A3",
-  "#E0C04A": "#D6C48F",           "#D5C285": "#D6C48F",
+// Persisted categories may still carry colors from the three earlier
+// palettes (vivid, lavender, warm) — remap them to their botanical
+// equivalents once, on load. User-picked custom colors pass through.
+const BOTANICAL_COLOR_MAP = {
+  // vivid era          // lavender era       // warm era
+  "#9B6DFF": "#5F7D55", "#A895DC": "#5F7D55", "#D08B6E": "#5F7D55",
+  "#34C78A": "#47786A", "#85C9AB": "#47786A", "#9CBB98": "#47786A",
+  "#F5A623": "#7A6B33", "#DDB77E": "#7A6B33", "#D6B37C": "#7A6B33",
+  "#E05A5A": "#AE5F51", "#D2908B": "#AE5F51", "#C98277": "#AE5F51",
+  "#FF7EB3": "#A66B70", "#E3A8C3": "#A66B70", "#D3A5A5": "#A66B70",
+  "#52CCCC": "#4F8A57", "#8CC5C5": "#4F8A57", "#8FBCAD": "#4F8A57",
+  "#6B6478": "#6B6F60", "#8A8496": "#6B6F60", "#9A9186": "#6B6F60",
+  "#5A8DE0": "#5A7A8C", "#8FA8D8": "#5A7A8C", "#8FA9B8": "#5A7A8C",
+  "#B8CC52": "#6E7F3C", "#BDC98B": "#6E7F3C", "#A9B78A": "#6E7F3C",
+  "#E08A5A": "#9B6B44", "#D9A183": "#9B6B44", "#C9A288": "#9B6B44",
+  "#C77DFF": "#9C6F38", "#C3A2DE": "#9C6F38", "#B58B67": "#9C6F38",
+  "#4AC7A0": "#587F42", "#8BC5AF": "#587F42", "#9FB3A3": "#587F42",
+  "#E0C04A": "#736D41", "#D5C285": "#736D41", "#D6C48F": "#736D41",
 };
 // Website categories: single-pick, exactly like article categories — every
 // site has one, "Other" is the fixed fallback. Allysa's own set as defaults.
-const OTHER_COLOR = "#9A9186";
+const OTHER_COLOR = "#6B6F60";
 const DEFAULT_SITE_CATS = [
-  { name: "Interesting", color: "#D08B6E" }, { name: "Useful", color: "#9CBB98" },
-  { name: "Fun", color: "#D6B37C" }, { name: "Weird", color: "#D3A5A5" },
-  { name: "Useless", color: "#8FA9B8" },
+  { name: "Interesting", color: "#5F7D55" }, { name: "Useful", color: "#47786A" },
+  { name: "Fun", color: "#7A6B33" }, { name: "Weird", color: "#A66B70" },
+  { name: "Useless", color: "#5A7A8C" },
   { name: FALLBACK_CAT, color: OTHER_COLOR },
 ];
 
-function warmCats(cats) {
-  return cats.map((c) => ({ ...c, color: WARM_COLOR_MAP[(c.color || "").toUpperCase()] || c.color }));
+function botanicalCats(cats) {
+  return cats.map((c) => ({ ...c, color: BOTANICAL_COLOR_MAP[(c.color || "").toUpperCase()] || c.color }));
 }
 function catColor(cats, name) {
   const c = cats.find((c) => c.name === name);
@@ -340,13 +344,18 @@ const ICONS = {
   user: ["M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2", "M12 3a4 4 0 100 8 4 4 0 000-8z"],
   search: ["M11 4a7 7 0 100 14 7 7 0 000-14z", "M21 21l-4.35-4.35"],
   highlighter: ["M9 11l-6 6v3h9l3-3", "M22 12l-4.6 4.6a2 2 0 01-2.8 0l-5.2-5.2a2 2 0 010-2.8L14 4l8 8z"],
+  leaf: ["M11 20A7 7 0 019.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10z", "M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"],
 };
+
+// The wordmark and article titles sit in a soft serif — the one non-color
+// piece of the botanical feel. System serifs only, nothing to load.
+const SERIF = "Georgia, 'Iowan Old Style', 'Times New Roman', serif";
 
 // ── Spinner ───────────────────────────────────────────────────────────────────
 function Spin() {
   return <span style={{
     display: "inline-block", width: 15, height: 15,
-    border: "1.5px solid rgba(255,255,255,0.2)", borderTopColor: "#fff",
+    border: "1.5px solid rgba(46,54,40,0.18)", borderTopColor: "currentColor",
     borderRadius: "50%", animation: "spin .7s linear infinite",
   }} />;
 }
@@ -432,7 +441,7 @@ function CategoryManager({
 
   return (
     <div style={{
-      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 120,
+      position: "fixed", inset: 0, background: "rgba(38,45,33,0.42)", zIndex: 120,
       display: "flex", flexDirection: "column", justifyContent: "flex-end",
     }}>
       <div style={{
@@ -575,7 +584,7 @@ function AddModal({ cats, onManage, onClose, onSave, prefillUrl = "" }) {
 
   return (
     <div style={{
-      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 100,
+      position: "fixed", inset: 0, background: "rgba(38,45,33,0.42)", zIndex: 100,
       display: "flex", flexDirection: "column", justifyContent: "flex-end"
     }}>
       <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "22px 20px 44px" }}>
@@ -667,7 +676,7 @@ function QuoteModal({ quote, onClose, onSave }) {
 
   return (
     <div style={{
-      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 100,
+      position: "fixed", inset: 0, background: "rgba(38,45,33,0.42)", zIndex: 100,
       display: "flex", flexDirection: "column", justifyContent: "flex-end"
     }}>
       <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "22px 20px 44px" }}>
@@ -880,7 +889,7 @@ function BookmarkModal({ kind, item, onClose, onSave, cats, onManage }) {
 
   return (
     <div style={{
-      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 100,
+      position: "fixed", inset: 0, background: "rgba(38,45,33,0.42)", zIndex: 100,
       display: "flex", flexDirection: "column", justifyContent: "flex-end"
     }}>
       <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "22px 20px 44px" }}>
@@ -1216,7 +1225,7 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
           </div>
         )}
 
-        <h1 style={{ color: P.text, fontSize: 24, fontWeight: 800, lineHeight: 1.25, letterSpacing: "-0.3px", margin: "0 0 12px" }}>
+        <h1 style={{ color: P.text, fontSize: 24, fontWeight: 700, lineHeight: 1.3, letterSpacing: "-0.2px", margin: "0 0 12px", fontFamily: SERIF }}>
           {item.title}
         </h1>
 
@@ -1293,7 +1302,7 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
             pointerEvents: "auto", display: "flex", alignItems: "center", gap: 8,
             background: P.accent, color: P.bg, border: "none", borderRadius: 22,
             padding: "12px 20px", fontSize: 14, fontWeight: 700, cursor: "pointer",
-            letterSpacing: "-0.2px", boxShadow: "0 6px 22px rgba(0,0,0,0.5)",
+            letterSpacing: "-0.2px", boxShadow: "0 6px 22px rgba(46,54,40,0.25)",
           }}>
             <Ico d={ICONS.highlighter} color={P.bg} size={16} strokeWidth={2} /> Highlight
           </button>
@@ -1313,7 +1322,7 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
             <div style={{
               display: "flex", gap: 6, alignItems: "center", flex: 1, maxWidth: 420,
               background: P.surface, border: `1px solid ${P.border}`, borderRadius: 14,
-              padding: "10px 12px", boxShadow: "0 6px 22px rgba(0,0,0,0.5)",
+              padding: "10px 12px", boxShadow: "0 6px 22px rgba(46,54,40,0.25)",
             }}>
               <Ico d={ICONS.highlighter} color={P.accent} size={15} />
               <span style={{
@@ -1592,7 +1601,7 @@ function AuthScreen({ onSkip }) {
     }}>
       <style>{`*{box-sizing:border-box}textarea,input{outline:none}input::placeholder{color:${P.muted}}@keyframes spin{to{transform:rotate(360deg)}}`}</style>
       <div style={{ width: "100%", maxWidth: 380 }}>
-        <h1 style={{ margin: "0 0 6px", fontSize: 26, fontWeight: 800, letterSpacing: "-0.5px" }}>Read Later</h1>
+        <h1 style={{ margin: "0 0 6px", fontSize: 26, fontWeight: 700, letterSpacing: "-0.2px", fontFamily: SERIF }}>Read Later</h1>
         <p style={{ color: P.muted, fontSize: 14, lineHeight: 1.6, margin: "0 0 26px" }}>
           {stage === "email"
             ? "Sign in with your email and your saves follow you across devices."
@@ -1688,7 +1697,7 @@ function AccountSheet({ email, syncState, onSyncNow, onSignOut, onClose }) {
 
   return (
     <div style={{
-      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 120,
+      position: "fixed", inset: 0, background: "rgba(38,45,33,0.42)", zIndex: 120,
       display: "flex", flexDirection: "column", justifyContent: "flex-end",
     }}>
       <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "22px 20px 44px" }}>
@@ -1974,7 +1983,7 @@ export default function App() {
     Promise.all([loadItems(), loadCategories(), loadQuotes(), loadSites(), loadLinks(), loadSiteCats(), loadLegacySiteTags()])
       .then(([storedItems, storedCats, storedQuotes, storedSites, storedLinks, storedSiteCats, legacyTags]) => {
         setItems(storedItems);
-        if (storedCats) setCats(warmCats(storedCats));
+        if (storedCats) setCats(botanicalCats(storedCats));
         setQuotes(storedQuotes);
         setLinks(storedLinks);
         // Website categories: the new store wins; else the legacy tag set
@@ -1982,7 +1991,7 @@ export default function App() {
         // Either way "Other" must exist — it's the fallback bucket.
         let sc = storedSiteCats || legacyTags;
         if (sc) {
-          sc = warmCats(sc);
+          sc = botanicalCats(sc);
           if (!sc.some((c) => c.name === FALLBACK_CAT)) sc = [...sc, { name: FALLBACK_CAT, color: OTHER_COLOR }];
           setSiteCats(sc);
         } else {
@@ -2256,7 +2265,7 @@ export default function App() {
       }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
           <div>
-            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800, letterSpacing: "-0.5px", color: P.text }}>Read Later</h1>
+            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700, letterSpacing: "-0.2px", color: P.text, fontFamily: SERIF, display: "flex", alignItems: "center", gap: 7 }}>Read Later <Ico d={ICONS.leaf} color={P.accent} size={15} strokeWidth={1.8} /></h1>
             <p style={{ margin: 0, color: P.muted, fontSize: 12, marginTop: 1 }}>
               {!online && (
                 <span style={{ color: P.mutedLight, fontWeight: 600 }}>
