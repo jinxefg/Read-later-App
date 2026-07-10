@@ -816,7 +816,7 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
       <div style={{
         position: "sticky", top: 0, background: P.bg + "EE",
         backdropFilter: "blur(10px)", borderBottom: `1px solid ${P.border}`,
-        padding: "14px 20px", zIndex: 10
+        padding: "calc(env(safe-area-inset-top, 0px) + 14px) 20px 14px", zIndex: 10
       }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <button onClick={onClose} style={{ background: "none", border: "none", cursor: "pointer", display: "flex", gap: 6, alignItems: "center" }}>
@@ -1567,7 +1567,7 @@ export default function App() {
       <div style={{
         position: "sticky", top: 0, zIndex: 20, background: P.bg + "F0",
         backdropFilter: "blur(12px)", borderBottom: `1px solid ${P.border}`,
-        padding: "16px 18px 10px"
+        padding: "calc(env(safe-area-inset-top, 0px) + 16px) 18px 10px"
       }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
           <div>
