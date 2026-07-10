@@ -212,6 +212,105 @@ function useOnline() {
   return online;
 }
 
+// ── Highlights ────────────────────────────────────────────────────────────────
+// A highlight is {id, text, start, createdAt}, stored on its article item —
+// it rides the existing per-item sync exactly like reading progress. `start`
+// is the character offset of the selection inside the reader body's
+// concatenated text, so the same phrase appearing twice marks the right
+// occurrence. On re-apply the offset is verified against `text`; if the
+// article was re-extracted and shifted, the first occurrence is used, and a
+// passage that vanished entirely just doesn't mark (it still lists fine).
+
+// Every text node under root, with its offset into the concatenated text.
+function bodyTextNodes(root) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  let text = "";
+  while (walker.nextNode()) {
+    nodes.push({ node: walker.currentNode, start: text.length });
+    text += walker.currentNode.data;
+  }
+  return { nodes, text };
+}
+
+// Character offset of a DOM point inside root — a range from root's start to
+// the point stringifies to exactly the text before it.
+function globalOffset(root, container, offset) {
+  const r = document.createRange();
+  r.selectNodeContents(root);
+  try { r.setEnd(container, offset); } catch { return null; }
+  return r.toString().length;
+}
+
+// The current selection as {text, start}, if it's non-empty and entirely
+// inside root — otherwise null (nothing to offer a Highlight button for).
+function selectionInfo(root) {
+  if (!root || typeof window.getSelection !== "function") return null;
+  const s = window.getSelection();
+  if (!s || s.rangeCount === 0 || s.isCollapsed) return null;
+  const r = s.getRangeAt(0);
+  if (!root.contains(r.commonAncestorContainer)) return null;
+  const start = globalOffset(root, r.startContainer, r.startOffset);
+  const end = globalOffset(root, r.endContainer, r.endOffset);
+  if (start == null || end == null || end <= start) return null;
+  const text = bodyTextNodes(root).text.slice(start, end);
+  if (!text.trim()) return null;
+  return { text, start };
+}
+
+// Wrap a highlight's range in <mark data-hl> elements — one per text node it
+// crosses (a single element can't span element boundaries). Segments are
+// processed last-to-first so splitting a node never invalidates the offsets
+// of the ones still to do. Wrapping doesn't change the text content, so
+// other highlights' offsets stay stable.
+function wrapHighlight(root, hl) {
+  const { nodes, text } = bodyTextNodes(root);
+  let start = hl.start;
+  if (text.slice(start, start + hl.text.length) !== hl.text) {
+    start = text.indexOf(hl.text);
+    if (start < 0) return;
+  }
+  const end = start + hl.text.length;
+  const segs = [];
+  for (const { node, start: ns } of nodes) {
+    const from = Math.max(start, ns);
+    const to = Math.min(end, ns + node.data.length);
+    if (from < to) segs.push({ node, from: from - ns, to: to - ns });
+  }
+  for (const { node, from, to } of segs.reverse()) {
+    const target = from > 0 ? node.splitText(from) : node;
+    if (to - from < target.data.length) target.splitText(to - from);
+    const mark = document.createElement("mark");
+    mark.className = "rl-hl";
+    mark.setAttribute("data-hl", String(hl.id));
+    target.parentNode.insertBefore(mark, target);
+    mark.appendChild(target);
+  }
+}
+
+function unwrapMark(m) {
+  const parent = m.parentNode;
+  while (m.firstChild) parent.insertBefore(m.firstChild, m);
+  parent.removeChild(m);
+  parent.normalize();
+}
+
+// Bring the DOM's marks in line with the item's highlights: unwrap deleted
+// ones, wrap missing ones. Idempotent — safe to run on every change.
+function syncHighlightMarks(root, highlights) {
+  if (!root) return;
+  const want = new Map((highlights || []).map((h) => [String(h.id), h]));
+  const present = new Set();
+  for (const m of Array.from(root.querySelectorAll("mark[data-hl]"))) {
+    const id = m.getAttribute("data-hl");
+    if (want.has(id)) present.add(id);
+    else unwrapMark(m);
+  }
+  for (const [id, h] of want) {
+    if (!present.has(id)) wrapHighlight(root, h);
+  }
+}
+
 // ── Icons (stroke only, no fill) ──────────────────────────────────────────────
 function Ico({ d, size = 20, color = P.muted, strokeWidth = 1.5 }) {
   return (
@@ -240,6 +339,7 @@ const ICONS = {
   globe: ["M12 2a10 10 0 100 20 10 10 0 000-20z", "M2 12h20", "M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"],
   user: ["M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2", "M12 3a4 4 0 100 8 4 4 0 000-8z"],
   search: ["M11 4a7 7 0 100 14 7 7 0 000-14z", "M21 21l-4.35-4.35"],
+  highlighter: ["M9 11l-6 6v3h9l3-3", "M22 12l-4.6 4.6a2 2 0 01-2.8 0l-5.2-5.2a2 2 0 010-2.8L14 4l8 8z"],
 };
 
 // ── Spinner ───────────────────────────────────────────────────────────────────
@@ -654,6 +754,57 @@ function QuoteCard({ quote, onEdit, onDelete }) {
   );
 }
 
+// ── Highlight card ───────────────────────────────────────────────────────────
+// One highlighted passage on the Highlights tab. Tapping the card reopens its
+// article scrolled to the passage; copy and delete stay on the card.
+function HighlightCard({ hl, onOpen, onDelete }) {
+  const [copied, setCopied] = useState(false);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(`“${hl.text}” — ${hl.itemTitle}`);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch { /* clipboard unavailable — ignore */ }
+  };
+  const act = (fn) => (e) => { e.stopPropagation(); fn(); };
+
+  return (
+    <div onClick={onOpen} style={{
+      background: P.card, borderRadius: 14, padding: "16px 18px", marginBottom: 10,
+      border: `1px solid ${P.border}`, cursor: "pointer",
+    }}>
+      <p style={{
+        color: P.text, fontSize: 15, lineHeight: 1.65, margin: "0 0 10px",
+        fontFamily: "Georgia, 'Times New Roman', serif", fontStyle: "italic",
+        whiteSpace: "pre-wrap", borderLeft: `3px solid ${P.accent}88`, paddingLeft: 12,
+        display: "-webkit-box", WebkitLineClamp: 6, WebkitBoxOrient: "vertical", overflow: "hidden",
+      }}>
+        {hl.text}
+      </p>
+      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <span style={{
+          color: P.mutedLight, fontSize: 13, fontWeight: 600, flex: 1,
+          overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+        }}>
+          {hl.itemTitle}
+        </span>
+        <span style={{ color: P.muted, fontSize: 12, flexShrink: 0 }}>{timeAgo(hl.createdAt)}</span>
+        <button onClick={act(copy)} title="Copy highlight" aria-label="Copy highlight"
+          style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+          {copied
+            ? <Ico d={ICONS.check} color={P.accent} size={16} />
+            : <Ico d={ICONS.copy} color={P.mutedLight} size={16} />}
+        </button>
+        <button onClick={act(onDelete)} title="Delete highlight" aria-label="Delete highlight"
+          style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+          <Ico d={ICONS.trash} color={P.danger} size={16} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 // ── Archive options ──────────────────────────────────────────────────────────
 // Two-tier archive: "revisit" for pieces worth coming back to, "history" for
 // done-with-it reads kept only as a record. Shared by cards and the reader.
@@ -870,11 +1021,14 @@ function BookmarkCard({ item, onEdit, onDelete, cats, onSetCategory }) {
 }
 
 // ── Reader ────────────────────────────────────────────────────────────────────
-function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, onManage, onArchive, onRestore, onProgress }) {
+function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, onManage, onArchive, onRestore, onProgress, onAddHighlight, onRemoveHighlight, scrollToHl }) {
   const cc = catColor(cats, item.category);
   const [copied, setCopied] = useState(false);
   const [pickingCat, setPickingCat] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  const [sel, setSel] = useState(null); // live selection inside the body
+  const [hlMenu, setHlMenu] = useState(null); // id of a tapped highlight
+  const [hlCopied, setHlCopied] = useState(false);
 
   // Reading progress: track the scroll fraction while reading, commit it when
   // the reader closes or the app goes to the background (phone lock, app
@@ -889,18 +1043,84 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
     if (max > 0) progRef.current = Math.min(1, Math.max(0, el.scrollTop / max));
   };
 
+  // The rendered body (article HTML or raw clip) — highlights and the
+  // broken-image collapse both work on this subtree.
+  const bodyRef = useRef(null);
+
+  // Keep the DOM's <mark>s in step with the item's highlights — on open and
+  // after every add/remove. Runs before the scroll restore below, so a
+  // scroll-to-highlight target already exists when it looks for it.
+  useEffect(() => {
+    syncHighlightMarks(bodyRef.current, item.highlights);
+  }, [item.highlights]);
+
   // Drop back exactly where she left off. A fraction of the scrollable height
   // (not a pixel offset) so it survives different screens and font metrics.
+  // Opened from the Highlights tab, the tapped passage wins over progress.
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || !item.progress) return;
+    if (!el) return;
     const id = requestAnimationFrame(() => {
+      if (scrollToHl) {
+        const m = el.querySelector(`mark[data-hl="${scrollToHl}"]`);
+        if (m && m.scrollIntoView) { m.scrollIntoView({ block: "center" }); return; }
+      }
+      if (!item.progress) return;
       const max = el.scrollHeight - el.clientHeight;
       if (max > 0) el.scrollTop = item.progress * max;
     });
     return () => cancelAnimationFrame(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Selecting text in the body offers the Highlight button; tapping an
+  // existing mark opens its little copy/remove menu. Clearing is delayed a
+  // beat: on iOS the tap on the button collapses the selection just before
+  // the click lands, and the button must still be there to receive it.
+  useEffect(() => {
+    let t;
+    const onSel = () => {
+      const info = selectionInfo(bodyRef.current);
+      clearTimeout(t);
+      if (info) setSel(info);
+      else t = setTimeout(() => setSel(null), 250);
+    };
+    document.addEventListener("selectionchange", onSel);
+    return () => { clearTimeout(t); document.removeEventListener("selectionchange", onSel); };
+  }, []);
+
+  useEffect(() => {
+    const root = bodyRef.current;
+    if (!root) return;
+    const onTap = (e) => {
+      const m = e.target && e.target.closest && e.target.closest("mark[data-hl]");
+      if (m) { setHlMenu(m.getAttribute("data-hl")); setHlCopied(false); }
+    };
+    root.addEventListener("click", onTap);
+    return () => root.removeEventListener("click", onTap);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const addHl = () => {
+    if (!sel) return;
+    onAddHighlight({
+      id: (Date.now() + Math.random()).toString(36),
+      text: sel.text,
+      start: sel.start,
+      createdAt: new Date().toISOString(),
+    });
+    const s = typeof window.getSelection === "function" && window.getSelection();
+    if (s && s.removeAllRanges) s.removeAllRanges();
+    setSel(null);
+  };
+
+  const copyHl = async (h) => {
+    try {
+      await navigator.clipboard.writeText(`“${h.text}” — ${item.title}`);
+      setHlCopied(true);
+      setTimeout(() => setHlCopied(false), 1500);
+    } catch { /* clipboard unavailable — ignore */ }
+  };
 
   useEffect(() => {
     const commit = () => onProgress(progRef.current);
@@ -910,10 +1130,8 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Offline, an image that never made it into the SW cache renders as a
-  // broken-image glyph mid-article — collapse those instead. Ones that
-  // already failed by the time this runs report complete + zero width.
-  const bodyRef = useRef(null);
+  // Broken images (offline, never cached) collapse instead of littering the
+  // article with broken-image glyphs.
   useEffect(() => {
     const root = bodyRef.current;
     if (!root) return;
@@ -1016,17 +1234,20 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
         )}
 
         {item.content ? (
-          <div
-            ref={bodyRef}
-            className="rl-article"
-            dangerouslySetInnerHTML={{
-              __html: DOMPurify.sanitize(item.content, { FORBID_TAGS: ["style"] }),
-            }}
-          />
+          <div ref={bodyRef}>
+            <div
+              className="rl-article"
+              dangerouslySetInnerHTML={{
+                __html: DOMPurify.sanitize(item.content, { FORBID_TAGS: ["style"] }),
+              }}
+            />
+          </div>
         ) : item.raw ? (
-          <p style={{ color: P.text, fontSize: 16, lineHeight: 1.7, margin: "0 0 26px", whiteSpace: "pre-wrap" }}>
-            {item.raw}
-          </p>
+          <div ref={bodyRef}>
+            <p style={{ color: P.text, fontSize: 16, lineHeight: 1.7, margin: "0 0 26px", whiteSpace: "pre-wrap" }}>
+              {item.raw}
+            </p>
+          </div>
         ) : item.pendingExtract ? (
           <p style={{ color: P.muted, fontSize: 14, lineHeight: 1.6, margin: "0 0 26px" }}>
             Saved while offline — the article text downloads itself the next
@@ -1058,6 +1279,67 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
           </button>
         </div>
       </div>
+
+      {/* Selection made → offer to keep it. pointerdown is prevented so the
+          tap doesn't dismiss the selection before the click lands. */}
+      {sel && (
+        <div style={{
+          position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 60,
+          display: "flex", justifyContent: "center", pointerEvents: "none",
+          padding: "0 0 calc(env(safe-area-inset-bottom, 0px) + 26px)",
+        }}>
+          <button onPointerDown={(e) => e.preventDefault()} onClick={addHl}
+            aria-label="Highlight selection" style={{
+            pointerEvents: "auto", display: "flex", alignItems: "center", gap: 8,
+            background: P.accent, color: P.bg, border: "none", borderRadius: 22,
+            padding: "12px 20px", fontSize: 14, fontWeight: 700, cursor: "pointer",
+            letterSpacing: "-0.2px", boxShadow: "0 6px 22px rgba(0,0,0,0.5)",
+          }}>
+            <Ico d={ICONS.highlighter} color={P.bg} size={16} strokeWidth={2} /> Highlight
+          </button>
+        </div>
+      )}
+
+      {/* Tapped an existing highlight → copy or remove it. */}
+      {!sel && hlMenu && (() => {
+        const h = (item.highlights || []).find((x) => String(x.id) === hlMenu);
+        if (!h) return null;
+        return (
+          <div style={{
+            position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 60,
+            display: "flex", justifyContent: "center",
+            padding: "0 16px calc(env(safe-area-inset-bottom, 0px) + 26px)",
+          }}>
+            <div style={{
+              display: "flex", gap: 6, alignItems: "center", flex: 1, maxWidth: 420,
+              background: P.surface, border: `1px solid ${P.border}`, borderRadius: 14,
+              padding: "10px 12px", boxShadow: "0 6px 22px rgba(0,0,0,0.5)",
+            }}>
+              <Ico d={ICONS.highlighter} color={P.accent} size={15} />
+              <span style={{
+                color: P.mutedLight, fontSize: 13, flex: 1, minWidth: 0,
+                overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+                fontStyle: "italic",
+              }}>{h.text}</span>
+              <button onClick={() => copyHl(h)} title="Copy highlight" aria-label="Copy highlight"
+                style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+                {hlCopied
+                  ? <Ico d={ICONS.check} color={P.accent} size={16} />
+                  : <Ico d={ICONS.copy} color={P.mutedLight} size={16} />}
+              </button>
+              <button onClick={() => { onRemoveHighlight(h.id); setHlMenu(null); }}
+                title="Remove highlight" aria-label="Remove highlight"
+                style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+                <Ico d={ICONS.trash} color={P.danger} size={16} />
+              </button>
+              <button onClick={() => setHlMenu(null)} aria-label="Close highlight menu"
+                style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+                <Ico d={ICONS.x} color={P.muted} size={15} />
+              </button>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -1191,7 +1473,10 @@ function Empty({ view, filtered, archive, searching }) {
     ? <Ico d={ICONS.search} color={P.muted} size={40} />
     : view === "quotes"
     ? <span style={{ color: P.muted, fontSize: 44, fontFamily: "Georgia, serif" }}>“”</span>
-    : <Ico d={archive ? ICONS.archive : view === "sites" ? ICONS.globe : view === "links" ? ICONS.link : ICONS.bookmark}
+    : <Ico d={archive ? ICONS.archive
+        : view === "highlights" ? ICONS.highlighter
+        : view === "sites" ? ICONS.globe
+        : view === "links" ? ICONS.link : ICONS.bookmark}
         color={P.muted} size={40} />;
   const [title, hint] =
     searching ? ["No matches", "Try different words — search covers titles and full article text."] :
@@ -1200,6 +1485,7 @@ function Empty({ view, filtered, archive, searching }) {
       : ["Archive is empty", "Archive a read article from its card or the reader."]) :
     filtered ? ["Nothing here", "Try a different filter."] :
     view === "quotes" ? ["No quotes yet", "Tap + to save a line you love."] :
+    view === "highlights" ? ["No highlights yet", "Select a passage while reading and tap Highlight — it lands here."] :
     view === "sites" ? ["No websites yet", "Tap + to bookmark a site worth keeping."] :
     view === "links" ? ["No links yet", "Tap + to save a link."] :
     ["Nothing saved yet", "Tap + to save a URL or clip some text."];
@@ -1493,6 +1779,7 @@ export default function App() {
   const [showAdd, setShowAdd] = useState(false);
   const [prefillUrl, setPrefillUrl] = useState("");
   const [reading, setReading] = useState(null);
+  const [hlTarget, setHlTarget] = useState(null); // highlight to scroll to when the reader opens
   const [readFilter, setReadFilter] = useState("all"); // "all" | "unread" | "read"
   const [searching, setSearching] = useState(false);
   const [q, setQ] = useState("");
@@ -1802,6 +2089,20 @@ export default function App() {
     });
   };
 
+  // Highlights live on their article item, so they persist and sync for free.
+  const addHighlight = (id, hl) => {
+    setItems(p => p.map(i => i.id === id ? { ...i, highlights: [...(i.highlights || []), hl] } : i));
+  };
+  const removeHighlight = (id, hlId) => {
+    setItems(p => p.map(i => i.id === id ? { ...i, highlights: (i.highlights || []).filter(h => h.id !== hlId) } : i));
+  };
+  // Opening from the Highlights tab targets a passage; opening from a card
+  // must clear any stale target or the reader would jump to it.
+  const openReader = (id, target = null) => {
+    setReading(id);
+    setHlTarget(target);
+  };
+
   const addCategory = (name) => {
     // Keep "Other" last — it's the fallback bucket, reads better at the end.
     setCats(p => {
@@ -1881,6 +2182,17 @@ export default function App() {
   const unread = active.filter(i => !i.read).length;
   const readingItem = reading ? items.find(i => i.id === reading) : null;
 
+  // Every highlight across every article (archive included), newest first,
+  // carrying enough of its article to render and reopen.
+  const allHighlights = useMemo(() =>
+    items
+      .flatMap(i => (i.highlights || []).map(h => ({ ...h, itemId: i.id, itemTitle: i.title })))
+      .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)),
+  [items]);
+  const shownHighlights = terms.length
+    ? allHighlights.filter(h => matchesTerms(`${h.text} ${h.itemTitle}`.toLowerCase(), terms))
+    : allHighlights;
+
   // Website category filter: counts per category, article-style. The bar is
   // always visible on the Websites tab — every site has a category.
   const siteCatCounts = {};
@@ -1933,6 +2245,7 @@ export default function App() {
         .rl-article hr{border:none;border-top:1px solid ${P.border};margin:1.6em 0}
         .rl-article table{border-collapse:collapse;width:100%;font-size:14px;display:block;overflow-x:auto}
         .rl-article td,.rl-article th{border:1px solid ${P.border};padding:7px 10px;text-align:left}
+        mark.rl-hl{background:${P.accent}3D;color:${P.text};border-radius:3px;padding:0 1px;cursor:pointer}
       `}</style>
 
       {/* Header */}
@@ -1954,6 +2267,7 @@ export default function App() {
               {terms.length
                 ? (() => {
                     const n = view === "quotes" ? shownQuotes.length
+                      : view === "highlights" ? shownHighlights.length
                       : view === "sites" ? shownSites.length
                       : view === "links" ? shownLinks.length
                       : filtered.length;
@@ -1961,6 +2275,8 @@ export default function App() {
                   })()
                 : view === "quotes"
                 ? `${quotes.length} ${quotes.length === 1 ? "quote" : "quotes"}`
+                : view === "highlights"
+                ? `${allHighlights.length} ${allHighlights.length === 1 ? "highlight" : "highlights"}`
                 : view === "sites"
                 ? `${sites.length} ${sites.length === 1 ? "website" : "websites"}`
                 : view === "links"
@@ -2035,7 +2351,7 @@ export default function App() {
           marginBottom: view === "articles" || view === "sites" || searching ? 10 : 0,
           overflowX: "auto", scrollbarWidth: "none",
         }}>
-          {[["articles", "Articles"], ["quotes", "Quotes"], ["sites", "Websites"], ["links", "Links"]].map(([key, label]) => {
+          {[["articles", "Articles"], ["highlights", "Highlights"], ["quotes", "Quotes"], ["sites", "Websites"], ["links", "Links"]].map(([key, label]) => {
             const active = view === key;
             return (
               <button key={key} onClick={() => setView(key)} style={{
@@ -2143,6 +2459,14 @@ export default function App() {
                     onEdit={() => setEditingQuote(q)}
                     onDelete={() => delQuote(q.id)} />
                 )))
+          : view === "highlights"
+          ? (shownHighlights.length === 0
+              ? <Empty view="highlights" searching={terms.length > 0} />
+              : shownHighlights.map(h => (
+                  <HighlightCard key={`${h.itemId}:${h.id}`} hl={h}
+                    onOpen={() => openReader(h.itemId, h.id)}
+                    onDelete={() => removeHighlight(h.itemId, h.id)} />
+                )))
           : view === "sites"
           ? (shownSites.length === 0
               ? <Empty view="sites" filtered={siteCat !== "All"} searching={terms.length > 0} />
@@ -2165,7 +2489,7 @@ export default function App() {
                   filtered={archiveMode ? archFilter !== "All" : (cat !== "All" || readFilter !== "all")} />
               : filtered.map(item => (
                   <Card key={item.id} item={item} cats={cats}
-                    onClick={() => setReading(item.id)}
+                    onClick={() => openReader(item.id)}
                     onSetCategory={(c) => setItemCategory(item.id, c)}
                     onArchive={(kind) => archiveItem(item.id, kind)}
                     onRestore={() => restoreItem(item.id)} />
@@ -2178,8 +2502,11 @@ export default function App() {
           key={readingItem.id}
           item={readingItem}
           cats={cats}
-          onClose={() => setReading(null)}
+          onClose={() => { setReading(null); setHlTarget(null); }}
           onProgress={(f) => setItemProgress(readingItem.id, f)}
+          onAddHighlight={(hl) => addHighlight(readingItem.id, hl)}
+          onRemoveHighlight={(hlId) => removeHighlight(readingItem.id, hlId)}
+          scrollToHl={hlTarget}
           onToggleRead={() => toggleRead(readingItem.id)}
           onDelete={() => del(readingItem.id)}
           onSetCategory={(c) => setItemCategory(readingItem.id, c)}
