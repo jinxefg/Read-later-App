@@ -149,23 +149,67 @@ function localTitle(content) {
 }
 
 // Fetches + extracts the readable article server-side (api/extract.js).
-// Returns null instead of throwing — extraction failing (paywall, JS-only
-// site) shouldn't block saving the link itself.
+// Never throws. status "failed" means the server answered and extraction
+// genuinely can't happen (paywall, JS-only site) — don't retry. "offline"
+// means we couldn't reach the server at all: save the link now, extract
+// later (retryPendingExtracts picks these up when the connection returns).
 async function extractArticle(url) {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return { status: "offline", article: null };
+  }
   try {
     const res = await fetch("/api/extract", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url }),
     });
-    if (!res.ok) return null;
+    if (!res.ok) return { status: "failed", article: null };
     const article = await res.json();
     // A metadata-only result (JS-rendered site, paywall) still carries the
     // real title + description — worth keeping even without full text.
-    return (article.textContent || article.title) ? article : null;
+    return { status: "ok", article: (article.textContent || article.title) ? article : null };
   } catch {
-    return null;
+    return { status: "offline", article: null };
   }
+}
+
+// Image URLs referenced by an article body — what the SW needs to prefetch
+// so the piece reads whole offline. Regex over the raw HTML is fine here:
+// this only feeds fetch targets, rendering still goes through DOMPurify.
+function imageUrls(html, cap = 20) {
+  const urls = [];
+  const re = /<img[^>]+src=["']([^"']+)["']/gi;
+  let m;
+  while ((m = re.exec(html)) && urls.length < cap) {
+    if (/^https?:\/\//i.test(m[1])) urls.push(m[1]);
+  }
+  return urls;
+}
+
+// Ask the service worker to pull an article's images into its offline cache.
+// Fire-and-forget: no SW (dev, first visit, unsupported) → reading online
+// still works, images just won't be there offline.
+function warmArticleImages(html) {
+  if (!html || !("serviceWorker" in navigator)) return;
+  const urls = imageUrls(html);
+  if (!urls.length) return;
+  navigator.serviceWorker.ready
+    .then((reg) => reg.active && reg.active.postMessage({ type: "CACHE_IMAGES", urls }))
+    .catch(() => {});
+}
+
+// Live online/offline flag — drives the header pill, the save-sheet hint,
+// and keeps sync from burning attempts (and error states) while offline.
+function useOnline() {
+  const [online, setOnline] = useState(() => navigator.onLine !== false);
+  useEffect(() => {
+    const up = () => setOnline(true);
+    const down = () => setOnline(false);
+    window.addEventListener("online", up);
+    window.addEventListener("offline", down);
+    return () => { window.removeEventListener("online", up); window.removeEventListener("offline", down); };
+  }, []);
+  return online;
 }
 
 // ── Icons (stroke only, no fill) ──────────────────────────────────────────────
@@ -378,6 +422,7 @@ function AddModal({ cats, onManage, onClose, onSave, prefillUrl = "" }) {
   const [category, setCategory] = useState(FALLBACK_CAT);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
+  const online = useOnline();
 
   const save = async () => {
     const content = tab === "url" ? url : text;
@@ -389,8 +434,13 @@ function AddModal({ cats, onManage, onClose, onSave, prefillUrl = "" }) {
       // URL saves: pull the article server-side with Readability — that's
       // where the title, byline, full text, and excerpt come from. No AI
       // anywhere in this path. Extraction failing is fine — we still save
-      // the link, just without full text.
-      const article = tab === "url" ? await extractArticle(url.trim()) : null;
+      // the link, just without full text. Offline (or the server merely
+      // unreachable) isn't failure: the link saves now with pendingExtract
+      // set, and the text downloads itself when the connection returns.
+      const r = tab === "url"
+        ? await extractArticle(url.trim())
+        : { status: "ok", article: null };
+      const article = r.article;
 
       onSave({
         id: (Date.now() + Math.random()).toString(36),
@@ -409,6 +459,7 @@ function AddModal({ cats, onManage, onClose, onSave, prefillUrl = "" }) {
         read: false,
         readTime: readTime((article && article.textContent) || content),
         extracted: !!(article && article.content),
+        pendingExtract: tab === "url" && r.status === "offline",
       });
     } catch {
       setErr("Couldn't process — try again.");
@@ -447,8 +498,16 @@ function AddModal({ cats, onManage, onClose, onSave, prefillUrl = "" }) {
         </div>
 
         {tab === "url"
-          ? <textarea value={url} onChange={e => setUrl(e.target.value)}
-              placeholder="https://…" rows={2} style={inp} />
+          ? <>
+              <textarea value={url} onChange={e => setUrl(e.target.value)}
+                placeholder="https://…" rows={2} style={inp} />
+              {!online && (
+                <p style={{ color: P.mutedLight, fontSize: 12, margin: "8px 0 0", lineHeight: 1.5 }}>
+                  You're offline — the link saves now, the article text downloads
+                  itself when you're back online.
+                </p>
+              )}
+            </>
           : <>
               <textarea value={text} onChange={e => setText(e.target.value)}
                 placeholder="Paste the text you want to save…" rows={5} style={inp} />
@@ -644,7 +703,7 @@ function BookmarkModal({ kind, item, onClose, onSave, cats, onManage }) {
     setLoading(true); setErr("");
     let name = title.trim();
     if (!name && !item) {
-      const article = await extractArticle(u);
+      const { article } = await extractArticle(u);
       name = (article && article.title) || "";
     }
     onSave({
@@ -851,6 +910,23 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Offline, an image that never made it into the SW cache renders as a
+  // broken-image glyph mid-article — collapse those instead. Ones that
+  // already failed by the time this runs report complete + zero width.
+  const bodyRef = useRef(null);
+  useEffect(() => {
+    const root = bodyRef.current;
+    if (!root) return;
+    const hide = (ev) => { ev.target.style.display = "none"; };
+    const imgs = Array.from(root.querySelectorAll("img"));
+    for (const img of imgs) {
+      if (img.complete && img.naturalWidth === 0 && img.src) img.style.display = "none";
+      img.addEventListener("error", hide);
+    }
+    return () => imgs.forEach((img) => img.removeEventListener("error", hide));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleShare = async () => {
     if (navigator.share) {
       try { await navigator.share({ title: item.title, url: item.url || undefined, text: item.summary }); }
@@ -941,6 +1017,7 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
 
         {item.content ? (
           <div
+            ref={bodyRef}
             className="rl-article"
             dangerouslySetInnerHTML={{
               __html: DOMPurify.sanitize(item.content, { FORBID_TAGS: ["style"] }),
@@ -949,6 +1026,11 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
         ) : item.raw ? (
           <p style={{ color: P.text, fontSize: 16, lineHeight: 1.7, margin: "0 0 26px", whiteSpace: "pre-wrap" }}>
             {item.raw}
+          </p>
+        ) : item.pendingExtract ? (
+          <p style={{ color: P.muted, fontSize: 14, lineHeight: 1.6, margin: "0 0 26px" }}>
+            Saved while offline — the article text downloads itself the next
+            time you're connected.
           </p>
         ) : item.url ? (
           <p style={{ color: P.muted, fontSize: 14, lineHeight: 1.6, margin: "0 0 26px" }}>
@@ -1061,6 +1143,12 @@ function Card({ item, cats, onClick, onSetCategory, onArchive, onRestore }) {
         <span style={{ color: P.muted, fontSize: 12 }}>{timeAgo(item.savedAt)}</span>
         <span style={{ color: P.border }}>·</span>
         <span style={{ color: P.muted, fontSize: 12 }}>{item.readTime} min read</span>
+        {item.pendingExtract && (
+          <>
+            <span style={{ color: P.border }}>·</span>
+            <span style={{ color: P.mutedLight, fontSize: 12 }}>text pending</span>
+          </>
+        )}
         {pct > 0 && (
           <>
             <span style={{ color: P.border }}>·</span>
@@ -1461,6 +1549,10 @@ export default function App() {
   const runFullSync = async () => {
     const engine = engineRef.current;
     if (!engine || !loaded || engine.busy) return;
+    // Offline attempts can only fail — skip them quietly (the reconnect
+    // effect below syncs the moment the connection returns) so the Account
+    // sheet doesn't show a scary "sync failed" for airplane mode.
+    if (navigator.onLine === false) return;
     setSyncState((s) => ({ ...s, status: "syncing", error: "" }));
     try {
       const res = await engine.fullSync(stateRef.current);
@@ -1502,6 +1594,7 @@ export default function App() {
     const attempt = async () => {
       const engine = engineRef.current;
       if (!engine) return;
+      if (navigator.onLine === false) return; // reconnect sync will carry it
       if (engine.busy) { pushTimer.current = setTimeout(attempt, 2000); return; }
       try {
         const res = await engine.pushChanges(stateRef.current);
@@ -1515,6 +1608,68 @@ export default function App() {
     pushTimer.current = setTimeout(attempt, 1500);
     return () => clearTimeout(pushTimer.current);
   }, [items, quotes, sites, links, cats, siteCats, loaded, userId]);
+
+  // Links saved offline carry pendingExtract — pull their article text as
+  // soon as we can reach the server (app open, or the connection returning).
+  // "offline" stops the pass (still unreachable, the next online event
+  // retries); "failed" clears the flag — the server answered, retrying
+  // won't extract a paywall.
+  const extracting = useRef(false);
+  const retryPendingExtracts = async () => {
+    if (extracting.current || navigator.onLine === false) return;
+    extracting.current = true;
+    try {
+      const pend = (stateRef.current.items || []).filter((i) => i.pendingExtract && i.url);
+      for (const it of pend) {
+        const r = await extractArticle(it.url);
+        if (r.status === "offline") break;
+        const a = r.article;
+        if (a && a.content) warmArticleImages(a.content);
+        setItems((p) => p.map((x) => x.id !== it.id ? x : {
+          ...x,
+          pendingExtract: false,
+          ...(a ? {
+            title: a.title || x.title,
+            byline: a.byline || "",
+            siteName: a.siteName || "",
+            content: a.content || "",
+            summary: a.excerpt || "",
+            readTime: readTime(a.textContent || x.title),
+            extracted: !!a.content,
+          } : {}),
+        }));
+      }
+    } finally {
+      extracting.current = false;
+    }
+  };
+
+  const online = useOnline();
+
+  // Reconnect: finish offline saves, then sync. Also runs once after load —
+  // the app may have been opened, used, and closed entirely offline last time.
+  useEffect(() => {
+    if (!loaded || !online) return;
+    retryPendingExtracts();
+  }, [loaded, online]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!loaded || !online || !userId) return;
+    runFullSync();
+  }, [online]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Warm the SW image cache for everything still on the reading list, so
+  // articles saved on other devices (or before this build) read whole
+  // offline too. The SW skips URLs it already has — repeat runs are cheap.
+  useEffect(() => {
+    if (!loaded || !online) return;
+    const id = setTimeout(() => {
+      for (const i of stateRef.current.items) {
+        if (!i.archive && i.content) warmArticleImages(i.content);
+      }
+    }, 4000); // let first paint + sync go first
+    return () => clearTimeout(id);
+  }, [loaded, online]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const skipLogin = () => {
     try { localStorage.setItem("rl_skip_login", "1"); } catch { /* ignore */ }
@@ -1600,6 +1755,7 @@ export default function App() {
     setItems(p => [item, ...p]);
     setShowAdd(false); setPrefillUrl("");
     setArchiveMode(false); // a fresh save lands in the main list — show it
+    if (item.content) warmArticleImages(item.content); // readable offline right away
   };
   const del = (id) => { setItems(p => p.filter(i => i.id !== id)); setReading(null); };
   const saveQuote = (q) => { setQuotes(p => [q, ...p]); setShowAdd(false); };
@@ -1789,6 +1945,12 @@ export default function App() {
           <div>
             <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800, letterSpacing: "-0.5px", color: P.text }}>Read Later</h1>
             <p style={{ margin: 0, color: P.muted, fontSize: 12, marginTop: 1 }}>
+              {!online && (
+                <span style={{ color: P.mutedLight, fontWeight: 600 }}>
+                  offline — saves still readable
+                  <span style={{ color: P.border }}> · </span>
+                </span>
+              )}
               {terms.length
                 ? (() => {
                     const n = view === "quotes" ? shownQuotes.length
