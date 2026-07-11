@@ -1568,10 +1568,15 @@ function AuthScreen({ onSkip }) {
     if (!/^\S+@\S+\.\S+$/.test(em)) { setErr("That doesn't look like an email address."); return; }
     if (!password) { setErr("Type your password."); return; }
     setBusy(true); setErr("");
-    const { error } = await supabase.auth.signInWithPassword({ email: em, password });
+    const { data, error } = await supabase.auth.signInWithPassword({ email: em, password });
     setBusy(false);
-    // Success flips the app over via onAuthStateChange — nothing to do here.
-    if (error) setErr(friendlyAuthError(error.message));
+    if (error) { setErr(friendlyAuthError(error.message)); return; }
+    // Success flips the app over via onAuthStateChange. Signing in with a
+    // password proves one exists — backfill the has_password flag for
+    // accounts that set theirs before the flag did (fire-and-forget).
+    if (data && data.user && !(data.user.user_metadata && data.user.user_metadata.has_password)) {
+      supabase.auth.updateUser({ data: { has_password: true } }).catch(() => {});
+    }
   };
 
   const inp = {
@@ -1672,26 +1677,37 @@ function AuthScreen({ onSkip }) {
 }
 
 // ── Account sheet ────────────────────────────────────────────────────────────
-function AccountSheet({ email, syncState, onSyncNow, onSignOut, onClose }) {
+function AccountSheet({ user, syncState, onSyncNow, onSignOut, onClose }) {
+  const email = user.email;
   const status = syncState.status === "syncing" ? "Syncing…"
     : syncState.status === "error" ? `Sync failed: ${syncState.error}`
     : syncState.at ? `Synced ${timeAgo(syncState.at)} ago`
     : "Waiting for first sync";
 
   // Password sign-in: set once here, then every device signs in with
-  // email + password — no emailed codes, no send limits.
+  // email + password — no emailed codes, no send limits. Supabase doesn't
+  // say whether a user has a password, so we record it ourselves in
+  // user_metadata — that's what lets the setup box collapse to a "set ✓"
+  // line on every device instead of pitching setup forever.
   const [newPassword, setNewPassword] = useState("");
   const [pwBusy, setPwBusy] = useState(false);
   const [pwErr, setPwErr] = useState("");
   const [pwDone, setPwDone] = useState(false);
+  const [pwEditing, setPwEditing] = useState(false);
+  const hasPassword = pwDone
+    || !!(user.user_metadata && user.user_metadata.has_password);
 
   const setPasswordNow = async () => {
     if (newPassword.length < 6) { setPwErr("Passwords need at least 6 characters."); return; }
     setPwBusy(true); setPwErr(""); setPwDone(false);
-    const { error } = await supabase.auth.updateUser({ password: newPassword });
+    const { error } = await supabase.auth.updateUser({
+      password: newPassword,
+      data: { has_password: true },
+    });
     setPwBusy(false);
     if (error) { setPwErr(friendlyAuthError(error.message)); return; }
     setNewPassword("");
+    setPwEditing(false);
     setPwDone(true);
   };
 
@@ -1733,30 +1749,52 @@ function AccountSheet({ email, syncState, onSyncNow, onSignOut, onClose }) {
 
         <div style={{ borderTop: `1px solid ${P.border}`, margin: "18px 0 14px" }} />
         <p style={{ color: P.text, fontWeight: 700, fontSize: 14, margin: "0 0 6px" }}>Password sign-in</p>
-        <p style={{ color: P.muted, fontSize: 12, margin: "0 0 10px", lineHeight: 1.5 }}>
-          Set a password once and every device signs in with email + password —
-          no emailed codes, no send limits.
-        </p>
-        <div style={{ display: "flex", gap: 8 }}>
-          <input type="password" autoComplete="new-password" value={newPassword}
-            onChange={(e) => { setNewPassword(e.target.value); setPwDone(false); }}
-            onKeyDown={(e) => e.key === "Enter" && setPasswordNow()}
-            placeholder="New password"
-            style={{
-              flex: 1, minWidth: 0, background: P.bg, border: `1px solid ${P.border}`,
-              borderRadius: 10, padding: "11px 12px", color: P.text, fontSize: 14,
-              boxSizing: "border-box", fontFamily: "inherit",
-            }} />
-          <button onClick={setPasswordNow} disabled={pwBusy} style={{
-            padding: "0 16px", borderRadius: 10, border: `1px solid ${P.border}`,
-            background: P.pill, color: P.text, fontWeight: 600, fontSize: 13,
-            cursor: pwBusy ? "default" : "pointer", whiteSpace: "nowrap",
-          }}>{pwBusy ? "Saving…" : "Set password"}</button>
-        </div>
+        {hasPassword && !pwEditing ? (
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+            <p style={{ color: P.muted, fontSize: 12, margin: 0, lineHeight: 1.5 }}>
+              {pwDone
+                ? "Password set — sign in with it on any device, no email needed."
+                : "Password is set — every device signs in with email + password."}
+            </p>
+            <button onClick={() => { setPwEditing(true); setPwErr(""); }} style={{
+              background: "none", border: "none", color: P.mutedLight, fontSize: 12,
+              cursor: "pointer", padding: 4, textDecoration: "underline",
+              textDecorationColor: P.border, fontFamily: "inherit", whiteSpace: "nowrap",
+            }}>Change password</button>
+          </div>
+        ) : (
+          <>
+            <p style={{ color: P.muted, fontSize: 12, margin: "0 0 10px", lineHeight: 1.5 }}>
+              {hasPassword
+                ? "Type a new password to replace the one you have."
+                : "Set a password once and every device signs in with email + password — no emailed codes, no send limits."}
+            </p>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input type="password" autoComplete="new-password" value={newPassword}
+                onChange={(e) => { setNewPassword(e.target.value); setPwDone(false); }}
+                onKeyDown={(e) => e.key === "Enter" && setPasswordNow()}
+                placeholder="New password"
+                style={{
+                  flex: 1, minWidth: 0, background: P.bg, border: `1px solid ${P.border}`,
+                  borderRadius: 10, padding: "11px 12px", color: P.text, fontSize: 14,
+                  boxSizing: "border-box", fontFamily: "inherit",
+                }} />
+              <button onClick={setPasswordNow} disabled={pwBusy} style={{
+                padding: "0 16px", borderRadius: 10, border: `1px solid ${P.border}`,
+                background: P.pill, color: P.text, fontWeight: 600, fontSize: 13,
+                cursor: pwBusy ? "default" : "pointer", whiteSpace: "nowrap",
+              }}>{pwBusy ? "Saving…" : hasPassword ? "Update password" : "Set password"}</button>
+            </div>
+            {hasPassword && (
+              <button onClick={() => { setPwEditing(false); setNewPassword(""); setPwErr(""); }} style={{
+                background: "none", border: "none", color: P.mutedLight, fontSize: 12,
+                cursor: "pointer", padding: "6px 0 0", textDecoration: "underline",
+                textDecorationColor: P.border, fontFamily: "inherit",
+              }}>Keep current password</button>
+            )}
+          </>
+        )}
         {pwErr && <p style={{ color: P.danger, fontSize: 12, margin: "8px 0 0", lineHeight: 1.5 }}>{pwErr}</p>}
-        {pwDone && <p style={{ color: P.accent, fontSize: 12, margin: "8px 0 0", lineHeight: 1.5 }}>
-          Password set — sign in with it on any device, no email needed.
-        </p>}
         <div style={{ borderTop: `1px solid ${P.border}`, margin: "14px 0 14px" }} />
 
         <button onClick={onSignOut} style={{
@@ -2569,7 +2607,7 @@ export default function App() {
       )}
 
       {showAccount && session && (
-        <AccountSheet email={session.user.email} syncState={syncState}
+        <AccountSheet user={session.user} syncState={syncState}
           onSyncNow={runFullSync} onSignOut={signOut}
           onClose={() => setShowAccount(false)} />
       )}
