@@ -1711,6 +1711,31 @@ function AccountSheet({ user, syncState, onSyncNow, onSignOut, onClose }) {
     setPwDone(true);
   };
 
+  // Save-from-Safari: the iOS Shortcut authenticates with a per-account
+  // token (rl_save_token mints one on first ask). Shown only on demand —
+  // it's a secret, no reason to render it every time the sheet opens.
+  const [saveToken, setSaveToken] = useState("");
+  const [tokenBusy, setTokenBusy] = useState(false);
+  const [tokenErr, setTokenErr] = useState("");
+  const [tokenCopied, setTokenCopied] = useState(false);
+  const showSaveToken = async () => {
+    setTokenBusy(true); setTokenErr("");
+    const { data, error } = await supabase.rpc("rl_save_token");
+    setTokenBusy(false);
+    if (error || !data) {
+      setTokenErr("The save endpoint isn't set up yet — run the latest supabase/schema.sql in the Supabase SQL editor, then tap again.");
+      return;
+    }
+    setSaveToken(data);
+  };
+  const copySaveToken = async () => {
+    try {
+      await navigator.clipboard.writeText(saveToken);
+      setTokenCopied(true);
+      setTimeout(() => setTokenCopied(false), 2000);
+    } catch { /* clipboard blocked — the token is visible to copy by hand */ }
+  };
+
   return (
     <div style={{
       position: "fixed", inset: 0, background: "rgba(38,45,33,0.42)", zIndex: 120,
@@ -1795,6 +1820,42 @@ function AccountSheet({ user, syncState, onSyncNow, onSignOut, onClose }) {
           </>
         )}
         {pwErr && <p style={{ color: P.danger, fontSize: 12, margin: "8px 0 0", lineHeight: 1.5 }}>{pwErr}</p>}
+
+        <div style={{ borderTop: `1px solid ${P.border}`, margin: "18px 0 14px" }} />
+        <p style={{ color: P.text, fontWeight: 700, fontSize: 14, margin: "0 0 6px" }}>Save from Safari</p>
+        <p style={{ color: P.muted, fontSize: 12, margin: "0 0 10px", lineHeight: 1.5 }}>
+          A small iOS Shortcut puts “Save to Read Later” in the share sheet —
+          no opening the app, no pasting. The recipe is in SHORTCUT.md in the
+          repo; it needs your save token:
+        </p>
+        {saveToken ? (
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <code style={{
+              flex: 1, minWidth: 0, background: P.bg, border: `1px solid ${P.border}`,
+              borderRadius: 10, padding: "11px 12px", color: P.text, fontSize: 12,
+              overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+            }}>{saveToken}</code>
+            <button onClick={copySaveToken} style={{
+              padding: "0 16px", alignSelf: "stretch", borderRadius: 10,
+              border: `1px solid ${P.border}`, background: P.pill, color: P.text,
+              fontWeight: 600, fontSize: 13, cursor: "pointer", whiteSpace: "nowrap",
+            }}>{tokenCopied ? "Copied ✓" : "Copy"}</button>
+          </div>
+        ) : (
+          <button onClick={showSaveToken} disabled={tokenBusy} style={{
+            width: "100%", padding: "11px 0", borderRadius: 10,
+            border: `1px solid ${P.border}`, background: P.pill, color: P.text,
+            fontWeight: 600, fontSize: 13, cursor: tokenBusy ? "default" : "pointer",
+          }}>{tokenBusy ? "Fetching…" : "Show my save token"}</button>
+        )}
+        {saveToken && (
+          <p style={{ color: P.muted, fontSize: 11, margin: "8px 0 0", lineHeight: 1.5 }}>
+            Treat it like a password — anyone holding it can drop links onto
+            your reading list (and nothing else).
+          </p>
+        )}
+        {tokenErr && <p style={{ color: P.danger, fontSize: 12, margin: "8px 0 0", lineHeight: 1.5 }}>{tokenErr}</p>}
+
         <div style={{ borderTop: `1px solid ${P.border}`, margin: "14px 0 14px" }} />
 
         <button onClick={onSignOut} style={{
@@ -1880,6 +1941,79 @@ export default function App() {
       : null;
   }, [userId]);
 
+  // A quiet bottom pill for things that happen without a sheet open —
+  // share-sheet saves arriving, mostly. One at a time, auto-dismisses.
+  const [toast, setToast] = useState(null);
+  const toastTimer = useRef(null);
+  const showToast = (text) => {
+    setToast(text);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 4000);
+  };
+
+  // Share-sheet saves (the iOS Shortcut → rl_save RPC) wait in rl_inbox —
+  // drain them into real items on every sync. Claim-first: each row is
+  // DELETED before any slow work, so overlapping drains (a second device,
+  // iOS re-firing visibility on resume) can never save the same URL twice —
+  // zero rows back from the delete means another drain owns it. Extraction
+  // failing mid-drain isn't loss: the item still lands link-only, and a
+  // dropped connection leaves it pendingExtract for the retry pass.
+  const drainingRef = useRef(false);
+  const drainShareInbox = async () => {
+    if (!supabase || !userId || drainingRef.current) return;
+    if (navigator.onLine === false) return;
+    drainingRef.current = true;
+    try {
+      const { data: rows, error } = await supabase
+        .from("rl_inbox")
+        .select("id,url")
+        .order("created_at", { ascending: true })
+        .limit(25);
+      // Table not installed yet (schema.sql paste pending) → quietly nothing.
+      if (error || !rows || !rows.length) return;
+      const drained = new Set();
+      for (const row of rows) {
+        const { data: claimed, error: claimErr } = await supabase
+          .from("rl_inbox").delete().eq("id", row.id).select("id");
+        if (claimErr || !claimed || !claimed.length) continue; // another device took it
+        const url = normalizeUrl(row.url);
+        if (!url || drained.has(url)) continue;
+        drained.add(url);
+        const known = (stateRef.current.items || []).find(
+          (i) => i.url && normalizeUrl(i.url) === url
+        );
+        if (known) {
+          showToast(`Already saved: ${known.title}`);
+          continue;
+        }
+        const r = await extractArticle(url);
+        const article = r.article;
+        const item = {
+          id: (Date.now() + Math.random()).toString(36),
+          raw: "",
+          url,
+          source: url,
+          title: (article && article.title) || localTitle(url),
+          byline: (article && article.byline) || "",
+          siteName: (article && article.siteName) || "",
+          content: (article && article.content) || "",
+          category: FALLBACK_CAT,
+          summary: (article && article.excerpt) || "",
+          savedAt: new Date().toISOString(),
+          read: false,
+          readTime: readTime((article && article.textContent) || url),
+          extracted: !!(article && article.content),
+          pendingExtract: r.status === "offline",
+        };
+        if (item.content) warmArticleImages(item.content);
+        setItems((p) => [item, ...p]);
+        showToast(`Saved: ${item.title}`);
+      }
+    } finally {
+      drainingRef.current = false;
+    }
+  };
+
   const runFullSync = async () => {
     const engine = engineRef.current;
     if (!engine || !loaded || engine.busy) return;
@@ -1900,6 +2034,9 @@ export default function App() {
     } catch (e) {
       setSyncState({ status: "error", at: null, error: (e && e.message) || "sync failed" });
     }
+    // After pull+merge, so the duplicate check sees other devices' saves.
+    // Fire-and-forget: drained items ride the debounced push like any edit.
+    drainShareInbox();
   };
 
   // Full pull+merge+push on sign-in / app open. First login with an empty
@@ -2610,6 +2747,18 @@ export default function App() {
         <AccountSheet user={session.user} syncState={syncState}
           onSyncNow={runFullSync} onSignOut={signOut}
           onClose={() => setShowAccount(false)} />
+      )}
+
+      {toast && (
+        <div style={{
+          position: "fixed", left: "50%", transform: "translateX(-50%)",
+          bottom: "calc(96px + env(safe-area-inset-bottom, 0px))",
+          maxWidth: "min(86vw, 420px)", zIndex: 200,
+          background: P.text, color: P.bg, borderRadius: 12,
+          padding: "10px 16px", fontSize: 13, fontWeight: 600,
+          overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+          boxShadow: "0 6px 24px rgba(46,54,40,0.28)",
+        }}>{toast}</div>
       )}
     </div>
   );

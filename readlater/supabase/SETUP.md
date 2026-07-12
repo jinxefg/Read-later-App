@@ -52,3 +52,11 @@ design, so merging this branch before doing step 3 breaks nothing.
 Open the app on the device that has your saves → sign in → everything
 imports into your account automatically. Then sign in anywhere else and it
 all comes down.
+
+## Share-sheet saves (added later)
+
+If the project ran `schema.sql` before the share-sheet block existed, paste
+the file again (it's idempotent end to end) or just its last section — the
+part from "Save from the share sheet" down. That installs `rl_save_tokens`,
+`rl_inbox`, and the two RPCs the iOS Shortcut uses. Recipe for the Shortcut
+itself: `SHORTCUT.md` at the repo root.
