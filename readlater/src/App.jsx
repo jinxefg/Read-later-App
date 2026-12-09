@@ -8,24 +8,42 @@ import {
 import { supabase, syncConfigured } from "./supabase";
 import { createSyncEngine } from "./sync";
 
-// Botanical light theme: pressed-flower paper, shades of green — soft and
-// delicate. Ivory page, moss ink, sage accent; category colors are deep
-// leafy greens with a few dried-bloom companions (they render as text, so
-// each one keeps ~4:1 contrast on the ivory page). No purple.
+// Plum light theme (locked 2026-12-09): warm cream paper, aubergine accent,
+// near-black ink with a violet cast. Replaces the botanical green palette.
+// Type is split — Space Grotesk for all chrome/headlines, Hanken Grotesk for
+// article reading text (see HEAD / BODY below). Category colors stay their
+// own user-owned system (muted earth tones still read ~4:1 on the cream page),
+// and highlights get their OWN palette (HL_COLORS) so a colored passage never
+// reads as the app's plum chrome talking.
 const P = {
-  bg: "#F4F3EA",        // warm paper ivory with a green cast
-  surface: "#ECECDF",   // deeper paper — wells, code blocks
-  card: "#FBFAF3",      // cards float a shade lighter than the page
-  border: "#DDDECB",    // pale leaf-vein
-  accent: "#5F7D55",    // soft moss
-  accentDim: "#4E6845", // pressed moss
-  accentSoft: "#E4EAD8", // pale leaf wash — active chip backgrounds
-  text: "#2E3628",      // deep moss ink
-  muted: "#818675",     // lichen
-  mutedLight: "#5F665A", // on a light page "more legible" means darker
-  pill: "#EBEADB",      // chip resting background
-  danger: "#AE5F51",    // dried rose-clay
+  bg: "#F4EFE8",        // warm cream page
+  surface: "#ECE3EA",   // deeper paper — summary well, code blocks
+  card: "#FBF7F1",      // cards float a shade lighter than the page
+  border: "#E6DEE2",    // plum hairline
+  accent: "#6E4E82",    // aubergine
+  accentDim: "#593E6B", // pressed aubergine
+  accentSoft: "#EBE1F0", // pale plum wash — active chip backgrounds
+  text: "#221E24",      // ink — near-black, violet cast
+  muted: "#8E8690",     // plum-grey sub
+  mutedLight: "#6E6675", // darker sub, for "more legible" cases
+  pill: "#ECE6EE",      // chip resting background
+  danger: "#B0566E",    // muted rose-clay (sits with the highlight rose)
 };
+
+// Highlight palette (Allysa's call, 2026-12-09): a small set of MUTED tones,
+// each tuned to read as "ours" on the cream page — not loud marker colors.
+// `wash` tints behind body text (light enough to read through); `bar` is the
+// solid margin/pill mark. The color is stored on each highlight and travels
+// from the reader marks into both highlight lists, where the hue is wayfinding.
+const HL_COLORS = {
+  amber: { bar: "#C0912E", wash: "rgba(192,145,46,.26)" },
+  sage:  { bar: "#7E9560", wash: "rgba(126,149,96,.30)" },
+  sky:   { bar: "#5E8AAE", wash: "rgba(94,138,174,.26)" },
+  rose:  { bar: "#B96A84", wash: "rgba(185,106,132,.24)" },
+};
+const HL_ORDER = ["amber", "sage", "sky", "rose"];
+const DEFAULT_HL = "amber";
+const hlTone = (name) => (name && HL_COLORS[name] ? name : DEFAULT_HL);
 
 // Categories are user-editable (add/rename/delete) and persisted alongside
 // items. "Other" is the fixed fallback — items whose category gets deleted
@@ -217,8 +235,11 @@ function useOnline() {
 }
 
 // ── Highlights ────────────────────────────────────────────────────────────────
-// A highlight is {id, text, start, createdAt}, stored on its article item —
-// it rides the existing per-item sync exactly like reading progress. `start`
+// A highlight is {id, text, start, createdAt, color, note}, stored on its
+// article item — it rides the existing per-item sync exactly like reading
+// progress. `color` is a key into HL_COLORS (default amber); `note` is the
+// user's annotation ("" when none). Older highlights lack both and degrade
+// gracefully: no color → amber, no note → no bubble. `start`
 // is the character offset of the selection inside the reader body's
 // concatenated text, so the same phrase appearing twice marks the right
 // occurrence. On re-apply the offset is verified against `text`; if the
@@ -262,6 +283,14 @@ function selectionInfo(root) {
   return { text, start };
 }
 
+// A mark's classes encode its tone (wash color) and whether it carries a note
+// (a bottom rule in the tone's bar color). Recomputed whenever the highlight
+// changes, so recolor / annotate shows live without re-wrapping the range.
+function markClass(hl) {
+  const tone = hlTone(hl.color);
+  return `rl-hl rl-hl-${tone}` + (hl.note ? ` rl-note-${tone}` : "");
+}
+
 // Wrap a highlight's range in <mark data-hl> elements — one per text node it
 // crosses (a single element can't span element boundaries). Segments are
 // processed last-to-first so splitting a node never invalidates the offsets
@@ -285,7 +314,7 @@ function wrapHighlight(root, hl) {
     const target = from > 0 ? node.splitText(from) : node;
     if (to - from < target.data.length) target.splitText(to - from);
     const mark = document.createElement("mark");
-    mark.className = "rl-hl";
+    mark.className = markClass(hl);
     mark.setAttribute("data-hl", String(hl.id));
     target.parentNode.insertBefore(mark, target);
     mark.appendChild(target);
@@ -307,7 +336,8 @@ function syncHighlightMarks(root, highlights) {
   const present = new Set();
   for (const m of Array.from(root.querySelectorAll("mark[data-hl]"))) {
     const id = m.getAttribute("data-hl");
-    if (want.has(id)) present.add(id);
+    const h = want.get(id);
+    if (h) { present.add(id); m.className = markClass(h); } // keep tone/note current
     else unwrapMark(m);
   }
   for (const [id, h] of want) {
@@ -344,18 +374,24 @@ const ICONS = {
   user: ["M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2", "M12 3a4 4 0 100 8 4 4 0 000-8z"],
   search: ["M11 4a7 7 0 100 14 7 7 0 000-14z", "M21 21l-4.35-4.35"],
   highlighter: ["M9 11l-6 6v3h9l3-3", "M22 12l-4.6 4.6a2 2 0 01-2.8 0l-5.2-5.2a2 2 0 010-2.8L14 4l8 8z"],
+  note: ["M4 4h16v12H8l-4 4z", "M8 9h8", "M8 12h5"],
+  chevronR: "M9 6l6 6-6 6",
   leaf: ["M11 20A7 7 0 019.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10z", "M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"],
 };
 
-// The wordmark and article titles sit in a soft serif — the one non-color
-// piece of the botanical feel. System serifs only, nothing to load.
-const SERIF = "Georgia, 'Iowan Old Style', 'Times New Roman', serif";
+// Type system (locked 2026-12-09): Space Grotesk for all chrome, labels,
+// headlines, and the user's own notes; Hanken Grotesk for article reading
+// text (and saved quote/highlight passages) only. Loaded from Google Fonts in
+// index.html; both fall back to the system stack offline or before the
+// webfont lands. HEAD replaces the old botanical system-serif wordmark.
+const HEAD = "'Space Grotesk', ui-sans-serif, system-ui, -apple-system, sans-serif";
+const BODY = "'Hanken Grotesk', ui-sans-serif, system-ui, -apple-system, sans-serif";
 
 // ── Spinner ───────────────────────────────────────────────────────────────────
 function Spin() {
   return <span style={{
     display: "inline-block", width: 15, height: 15,
-    border: "1.5px solid rgba(46,54,40,0.18)", borderTopColor: "currentColor",
+    border: "1.5px solid rgba(34,30,36,0.18)", borderTopColor: "currentColor",
     borderRadius: "50%", animation: "spin .7s linear infinite",
   }} />;
 }
@@ -727,12 +763,11 @@ function QuoteCard({ quote, onEdit, onDelete }) {
     }}>
       <span aria-hidden="true" style={{
         display: "block", color: P.accent, fontSize: 26, lineHeight: "16px",
-        fontFamily: "Georgia, 'Times New Roman', serif", opacity: 0.7, marginBottom: 2,
+        fontFamily: BODY, fontWeight: 700, opacity: 0.7, marginBottom: 2,
       }}>“</span>
       <p style={{
         color: P.text, fontSize: 16, lineHeight: 1.65, margin: "0 0 10px",
-        fontFamily: "Georgia, 'Times New Roman', serif", fontStyle: "italic",
-        whiteSpace: "pre-wrap",
+        fontFamily: BODY, whiteSpace: "pre-wrap",
       }}>
         {quote.text}
       </p>
@@ -763,52 +798,260 @@ function QuoteCard({ quote, onEdit, onDelete }) {
   );
 }
 
-// ── Highlight card ───────────────────────────────────────────────────────────
-// One highlighted passage on the Highlights tab. Tapping the card reopens its
-// article scrolled to the passage; copy and delete stay on the card.
-function HighlightCard({ hl, onOpen, onDelete }) {
-  const [copied, setCopied] = useState(false);
+// ── Highlight colour swatches ──────────────────────────────────────────────────
+// The four tuned tones as a pickable row. Used in the reader selection popover
+// (create in a colour) and the tapped-mark menu (recolour). The chosen tone is
+// ringed. Compact by default so it fits a popover.
+function SwatchRow({ value, onPick, size = 26 }) {
+  return (
+    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+      {HL_ORDER.map((tone) => {
+        const on = value === tone;
+        return (
+          <button key={tone} onClick={() => onPick(tone)} title={tone} aria-label={`Highlight ${tone}`}
+            style={{
+              width: size, height: size, borderRadius: "50%", cursor: "pointer",
+              background: HL_COLORS[tone].bar,
+              border: on ? `2px solid ${P.bg}` : "2px solid transparent",
+              boxShadow: on ? `0 0 0 2px ${HL_COLORS[tone].bar}` : "none",
+              padding: 0, flexShrink: 0,
+            }} />
+        );
+      })}
+    </div>
+  );
+}
 
+// ── Note editor ────────────────────────────────────────────────────────────────
+// A tiny sheet for annotating a highlight. The note renders in Space Grotesk
+// (chrome) everywhere so it always reads as the user's voice, not the article's.
+function NoteModal({ note = "", quote = "", onClose, onSave }) {
+  const [text, setText] = useState(note);
+  return (
+    <div onClick={onClose} style={{
+      position: "fixed", inset: 0, zIndex: 90, background: "rgba(34,30,36,0.45)",
+      display: "flex", alignItems: "flex-end", justifyContent: "center",
+    }}>
+      <div onClick={(e) => e.stopPropagation()} style={{
+        width: "100%", maxWidth: 520, background: P.bg,
+        borderTopLeftRadius: 20, borderTopRightRadius: 20,
+        padding: "18px 18px calc(env(safe-area-inset-bottom, 0px) + 18px)",
+        boxShadow: "0 -8px 30px rgba(34,30,36,0.22)",
+      }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+          <span style={{ fontWeight: 700, fontSize: 15, color: P.text }}>Note</span>
+          <button onClick={onClose} aria-label="Close" style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+            <Ico d={ICONS.x} color={P.muted} size={18} />
+          </button>
+        </div>
+        {quote && (
+          <p style={{
+            color: P.mutedLight, fontSize: 13.5, lineHeight: 1.5, margin: "0 0 12px",
+            fontFamily: BODY, fontStyle: "italic",
+            display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden",
+          }}>“{quote}”</p>
+        )}
+        <textarea autoFocus value={text} onChange={(e) => setText(e.target.value)}
+          placeholder="Your thought on this passage…" rows={4} style={{
+            width: "100%", background: P.card, border: `1px solid ${P.border}`,
+            borderRadius: 12, padding: "11px 13px", color: P.text, fontSize: 15,
+            lineHeight: 1.5, resize: "none", boxSizing: "border-box", fontFamily: "inherit",
+          }} />
+        <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
+          {note && (
+            <button onClick={() => { onSave(""); onClose(); }} style={{
+              background: P.pill, border: `1px solid ${P.border}`, color: P.danger,
+              borderRadius: 11, padding: "11px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer",
+            }}>Remove</button>
+          )}
+          <button onClick={() => { onSave(text.trim()); onClose(); }} style={{
+            flex: 1, background: P.accent, border: "none", color: "#FFF",
+            borderRadius: 11, padding: "11px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer",
+          }}>Save note</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Highlight row ───────────────────────────────────────────────────────────────
+// One highlighted passage in a list (per-article or global). The quote sits in
+// Hanken (article body) behind the tone's wash with a solid bar at the left;
+// the note (if any) and all chrome are Space Grotesk. Tapping the quote jumps
+// to the passage. `showArticle` adds the article title (used in a flat list;
+// the global screen groups by article instead, so it omits it).
+function HighlightRow({ h, showArticle, onJump, onCopy, onDelete, onEditNote }) {
+  const [copied, setCopied] = useState(false);
+  const tone = HL_COLORS[hlTone(h.color)];
+  const act = (fn) => (e) => { e.stopPropagation(); fn(); };
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(`“${hl.text}” — ${hl.itemTitle}`);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      await navigator.clipboard.writeText(`“${h.text}” — ${h.itemTitle || ""}`.trim());
+      setCopied(true); setTimeout(() => setCopied(false), 1500);
+      if (onCopy) onCopy(h);
     } catch { /* clipboard unavailable — ignore */ }
   };
-  const act = (fn) => (e) => { e.stopPropagation(); fn(); };
-
   return (
-    <div onClick={onOpen} style={{
-      background: P.card, borderRadius: 14, padding: "16px 18px", marginBottom: 10,
-      border: `1px solid ${P.border}`, cursor: "pointer",
+    <div style={{
+      background: P.card, borderRadius: 14, padding: "14px 16px", marginBottom: 10,
+      border: `1px solid ${P.border}`,
     }}>
-      <p style={{
-        color: P.text, fontSize: 15, lineHeight: 1.65, margin: "0 0 10px",
-        fontFamily: "Georgia, 'Times New Roman', serif", fontStyle: "italic",
-        whiteSpace: "pre-wrap", borderLeft: `3px solid ${P.accent}88`, paddingLeft: 12,
+      <p onClick={onJump} style={{
+        color: P.text, fontSize: 15.5, lineHeight: 1.6, margin: 0,
+        fontFamily: BODY, whiteSpace: "pre-wrap", cursor: onJump ? "pointer" : "default",
+        borderLeft: `3px solid ${tone.bar}`, background: tone.wash,
+        padding: "6px 12px", borderRadius: "0 6px 6px 0",
         display: "-webkit-box", WebkitLineClamp: 6, WebkitBoxOrient: "vertical", overflow: "hidden",
       }}>
-        {hl.text}
+        {h.text}
       </p>
-      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-        <span style={{
-          color: P.mutedLight, fontSize: 13, fontWeight: 600, flex: 1,
-          overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-        }}>
-          {hl.itemTitle}
-        </span>
-        <span style={{ color: P.muted, fontSize: 12, flexShrink: 0 }}>{timeAgo(hl.createdAt)}</span>
+      {h.note && (
+        <div style={{ display: "flex", gap: 7, marginTop: 10, paddingLeft: 2 }}>
+          <Ico d={ICONS.note} color={P.accent} size={14} />
+          <p style={{ color: P.text, fontSize: 13.5, lineHeight: 1.45, margin: 0, flex: 1, whiteSpace: "pre-wrap" }}>{h.note}</p>
+        </div>
+      )}
+      <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 10 }}>
+        {showArticle && (
+          <span style={{
+            color: P.mutedLight, fontSize: 12.5, fontWeight: 600, flex: 1,
+            overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+          }}>{h.itemTitle}</span>
+        )}
+        <span style={{ color: P.muted, fontSize: 12, flexShrink: 0, flex: showArticle ? "none" : 1 }}>{timeAgo(h.createdAt)}</span>
+        {onEditNote && (
+          <button onClick={act(() => onEditNote(h))} title={h.note ? "Edit note" : "Add note"} aria-label={h.note ? "Edit note" : "Add note"}
+            style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+            <Ico d={ICONS.note} color={h.note ? P.accent : P.mutedLight} size={16} />
+          </button>
+        )}
         <button onClick={act(copy)} title="Copy highlight" aria-label="Copy highlight"
           style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
-          {copied
-            ? <Ico d={ICONS.check} color={P.accent} size={16} />
-            : <Ico d={ICONS.copy} color={P.mutedLight} size={16} />}
+          {copied ? <Ico d={ICONS.check} color={P.accent} size={16} /> : <Ico d={ICONS.copy} color={P.mutedLight} size={16} />}
         </button>
-        <button onClick={act(onDelete)} title="Delete highlight" aria-label="Delete highlight"
-          style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
-          <Ico d={ICONS.trash} color={P.danger} size={16} />
-        </button>
+        {onDelete && (
+          <button onClick={act(() => onDelete(h))} title="Delete highlight" aria-label="Delete highlight"
+            style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+            <Ico d={ICONS.trash} color={P.danger} size={16} />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── Highlights screen ─────────────────────────────────────────────────────────
+// The per-article list AND the global "All highlights" rescue screen, one
+// component. A full-screen overlay (like the reader). `grouped` buckets rows by
+// article under a category-tinted header (global); otherwise it's a flat list
+// (one article). `searchable` adds its own search box — independent of the main
+// header search. `onViewAll` renders the "View all highlights →" link up to the
+// global screen (per-article only). `onEditNote`/`onDelete` are optional per
+// surface. Tapping a row's quote fires `onJump(h)`.
+function HighlightsScreen({
+  title, subtitle, highlights, cats, grouped = false, searchable = false,
+  onClose, onJump, onCopy, onDelete, onEditNote, onViewAll,
+}) {
+  const [q, setQ] = useState("");
+  const terms = searchable ? searchTerms(q) : [];
+  const shown = terms.length
+    ? highlights.filter((h) => matchesTerms(`${h.text} ${h.note || ""} ${h.itemTitle || ""}`.toLowerCase(), terms))
+    : highlights;
+
+  // Group into [{itemId, itemTitle, itemSource, itemCategory, rows}] preserving
+  // the incoming order (newest-first) of first appearance.
+  const groups = [];
+  if (grouped) {
+    const byId = new Map();
+    for (const h of shown) {
+      if (!byId.has(h.itemId)) {
+        const g = { itemId: h.itemId, itemTitle: h.itemTitle, itemSource: h.itemSource, itemCategory: h.itemCategory, rows: [] };
+        byId.set(h.itemId, g); groups.push(g);
+      }
+      byId.get(h.itemId).rows.push(h);
+    }
+  }
+
+  return (
+    <div style={{ position: "fixed", inset: 0, background: P.bg, zIndex: 80, overflowY: "auto" }}>
+      <div style={{
+        position: "sticky", top: 0, background: P.bg + "EE", backdropFilter: "blur(10px)",
+        borderBottom: `1px solid ${P.border}`, zIndex: 10,
+        padding: "calc(env(safe-area-inset-top, 0px) + 14px) 18px 12px",
+      }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div style={{ minWidth: 0 }}>
+            <h1 style={{
+              margin: 0, fontSize: 19, fontWeight: 700, letterSpacing: "-0.3px", color: P.text,
+              fontFamily: HEAD, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+            }}>{title}</h1>
+            {subtitle && <p style={{ margin: "2px 0 0", color: P.muted, fontSize: 12 }}>{subtitle}</p>}
+          </div>
+          <button onClick={onClose} aria-label="Close highlights"
+            style={{ background: P.pill, border: "none", borderRadius: 9, padding: "7px 10px", cursor: "pointer", flexShrink: 0 }}>
+            <Ico d={ICONS.x} color={P.muted} size={17} />
+          </button>
+        </div>
+        {searchable && (
+          <div style={{ marginTop: 10 }}>
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search highlights and notes…"
+              aria-label="Search highlights" style={{
+                width: "100%", background: P.pill, border: `1px solid ${P.border}`, borderRadius: 10,
+                padding: "8px 12px", color: P.text, fontSize: 14, boxSizing: "border-box", fontFamily: "inherit",
+              }} />
+          </div>
+        )}
+        {onViewAll && (
+          <button onClick={onViewAll} style={{
+            marginTop: 10, background: "none", border: "none", cursor: "pointer", padding: 0,
+            display: "flex", alignItems: "center", gap: 4, color: P.accent, fontSize: 13, fontWeight: 700,
+          }}>
+            View all highlights <Ico d={ICONS.chevronR} color={P.accent} size={14} />
+          </button>
+        )}
+      </div>
+
+      <div style={{ padding: "14px 14px 100px", maxWidth: 640, margin: "0 auto" }}>
+        {shown.length === 0 ? (
+          <div style={{ textAlign: "center", padding: "70px 24px" }}>
+            <div style={{ marginBottom: 14, opacity: 0.4 }}><Ico d={ICONS.highlighter} color={P.muted} size={40} /></div>
+            <p style={{ color: P.text, fontWeight: 700, fontSize: 16, margin: "0 0 8px" }}>
+              {terms.length ? "No matches" : "No highlights yet"}
+            </p>
+            <p style={{ color: P.muted, fontSize: 14, margin: 0, lineHeight: 1.6 }}>
+              {terms.length ? "Try different words." : "Select a passage while reading and pick a colour — it lands here."}
+            </p>
+          </div>
+        ) : grouped ? (
+          groups.map((g) => {
+            const cc = catColor(cats, g.itemCategory);
+            return (
+              <div key={g.itemId} style={{ marginBottom: 22 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "0 2px 10px", flexWrap: "wrap" }}>
+                  {g.itemCategory && (
+                    <span style={{
+                      background: cc + "1A", color: cc, borderRadius: 4, padding: "2px 7px",
+                      fontSize: 10, fontWeight: 700, letterSpacing: "0.07em", textTransform: "uppercase",
+                    }}>{g.itemCategory}</span>
+                  )}
+                  <span style={{ color: P.text, fontSize: 14, fontWeight: 700, letterSpacing: "-0.2px" }}>{g.itemTitle}</span>
+                  {g.itemSource && <span style={{ color: P.muted, fontSize: 12 }}>{getDomain(g.itemSource)}</span>}
+                </div>
+                {g.rows.map((h) => (
+                  <HighlightRow key={`${h.itemId}:${h.id}`} h={h} showArticle={false}
+                    onJump={onJump ? () => onJump(h) : null}
+                    onCopy={onCopy} onDelete={onDelete} onEditNote={onEditNote} />
+                ))}
+              </div>
+            );
+          })
+        ) : (
+          shown.map((h) => (
+            <HighlightRow key={`${h.itemId}:${h.id}`} h={h} showArticle={false}
+              onJump={onJump ? () => onJump(h) : null}
+              onCopy={onCopy} onDelete={onDelete} onEditNote={onEditNote} />
+          ))
+        )}
       </div>
     </div>
   );
@@ -1030,7 +1273,7 @@ function BookmarkCard({ item, onEdit, onDelete, cats, onSetCategory }) {
 }
 
 // ── Reader ────────────────────────────────────────────────────────────────────
-function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, onManage, onArchive, onRestore, onProgress, onAddHighlight, onRemoveHighlight, scrollToHl }) {
+function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, onManage, onArchive, onRestore, onProgress, onAddHighlight, onRemoveHighlight, onSetHighlight, onViewAllHighlights, scrollToHl }) {
   const cc = catColor(cats, item.category);
   const [copied, setCopied] = useState(false);
   const [pickingCat, setPickingCat] = useState(false);
@@ -1038,6 +1281,8 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
   const [sel, setSel] = useState(null); // live selection inside the body
   const [hlMenu, setHlMenu] = useState(null); // id of a tapped highlight
   const [hlCopied, setHlCopied] = useState(false);
+  const [showHls, setShowHls] = useState(false); // per-article highlights panel
+  const [noteFor, setNoteFor] = useState(null); // highlight id being annotated
 
   // Reading progress: track the scroll fraction while reading, commit it when
   // the reader closes or the app goes to the background (phone lock, app
@@ -1110,18 +1355,34 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const addHl = () => {
+  // Create a highlight in the chosen tone (default amber if none picked).
+  const addHl = (color = DEFAULT_HL) => {
     if (!sel) return;
     onAddHighlight({
       id: (Date.now() + Math.random()).toString(36),
       text: sel.text,
       start: sel.start,
       createdAt: new Date().toISOString(),
+      color,
+      note: "",
     });
     const s = typeof window.getSelection === "function" && window.getSelection();
     if (s && s.removeAllRanges) s.removeAllRanges();
     setSel(null);
   };
+
+  // Scroll the open reader to a highlight's mark (used by the per-article panel).
+  const scrollToMark = (hlId) => {
+    const el = scrollRef.current;
+    const m = el && el.querySelector(`mark[data-hl="${hlId}"]`);
+    if (m && m.scrollIntoView) m.scrollIntoView({ block: "center" });
+  };
+
+  // This article's highlights, enriched for the shared row/screen, newest first.
+  const myHls = (item.highlights || [])
+    .map((h) => ({ ...h, itemId: item.id, itemTitle: item.title, itemSource: item.source, itemCategory: item.category }))
+    .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+  const noteHl = noteFor ? (item.highlights || []).find((x) => String(x.id) === String(noteFor)) : null;
 
   const copyHl = async (h) => {
     try {
@@ -1178,6 +1439,13 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
             <Ico d={ICONS.arrow} color={P.mutedLight} size={20} />
           </button>
           <div style={{ display: "flex", gap: 16 }}>
+            {(item.highlights || []).length > 0 && (
+              <button onClick={() => setShowHls(true)} title="This article's highlights" aria-label="This article's highlights"
+                style={{ background: "none", border: "none", cursor: "pointer", display: "flex", alignItems: "center", gap: 4 }}>
+                <Ico d={ICONS.highlighter} color={P.accent} size={20} />
+                <span style={{ color: P.accent, fontSize: 12, fontWeight: 700 }}>{(item.highlights || []).length}</span>
+              </button>
+            )}
             <button onClick={onToggleRead} title="Mark read/unread" style={{ background: "none", border: "none", cursor: "pointer" }}>
               <Ico d={ICONS.check} color={item.read ? P.accent : P.muted} size={20} />
             </button>
@@ -1225,7 +1493,7 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
           </div>
         )}
 
-        <h1 style={{ color: P.text, fontSize: 24, fontWeight: 700, lineHeight: 1.3, letterSpacing: "-0.2px", margin: "0 0 12px", fontFamily: SERIF }}>
+        <h1 style={{ color: P.text, fontSize: 24, fontWeight: 700, lineHeight: 1.3, letterSpacing: "-0.2px", margin: "0 0 12px", fontFamily: HEAD }}>
           {item.title}
         </h1>
 
@@ -1253,7 +1521,7 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
           </div>
         ) : item.raw ? (
           <div ref={bodyRef}>
-            <p style={{ color: P.text, fontSize: 16, lineHeight: 1.7, margin: "0 0 26px", whiteSpace: "pre-wrap" }}>
+            <p style={{ color: P.text, fontFamily: BODY, fontSize: 16, lineHeight: 1.7, margin: "0 0 26px", whiteSpace: "pre-wrap" }}>
               {item.raw}
             </p>
           </div>
@@ -1289,27 +1557,39 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
         </div>
       </div>
 
-      {/* Selection made → offer to keep it. pointerdown is prevented so the
-          tap doesn't dismiss the selection before the click lands. */}
+      {/* Selection made → pick a colour to keep it (or copy). pointerdown is
+          prevented so the tap doesn't dismiss the selection before the click
+          lands. Picking a swatch creates the highlight in that tone. */}
       {sel && (
         <div style={{
           position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 60,
           display: "flex", justifyContent: "center", pointerEvents: "none",
-          padding: "0 0 calc(env(safe-area-inset-bottom, 0px) + 26px)",
+          padding: "0 16px calc(env(safe-area-inset-bottom, 0px) + 26px)",
         }}>
-          <button onPointerDown={(e) => e.preventDefault()} onClick={addHl}
-            aria-label="Highlight selection" style={{
-            pointerEvents: "auto", display: "flex", alignItems: "center", gap: 8,
-            background: P.accent, color: P.bg, border: "none", borderRadius: 22,
-            padding: "12px 20px", fontSize: 14, fontWeight: 700, cursor: "pointer",
-            letterSpacing: "-0.2px", boxShadow: "0 6px 22px rgba(46,54,40,0.25)",
+          <div onPointerDown={(e) => e.preventDefault()} style={{
+            pointerEvents: "auto", display: "flex", alignItems: "center", gap: 14,
+            background: P.text, borderRadius: 24, padding: "10px 16px",
+            boxShadow: "0 6px 22px rgba(34,30,36,0.3)",
           }}>
-            <Ico d={ICONS.highlighter} color={P.bg} size={16} strokeWidth={2} /> Highlight
-          </button>
+            <div style={{ display: "flex", gap: 10 }}>
+              {HL_ORDER.map((tone) => (
+                <button key={tone} onClick={() => addHl(tone)} title={`Highlight ${tone}`} aria-label={`Highlight ${tone}`}
+                  style={{
+                    width: 28, height: 28, borderRadius: "50%", cursor: "pointer",
+                    background: HL_COLORS[tone].bar, border: "2px solid rgba(255,255,255,0.25)", padding: 0,
+                  }} />
+              ))}
+            </div>
+            <span style={{ width: 1, height: 22, background: "rgba(255,255,255,0.18)" }} />
+            <button onClick={async () => { await copyHl({ text: sel.text }); }} aria-label="Copy selection"
+              style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+              {hlCopied ? <Ico d={ICONS.check} color="#CBB4E0" size={18} /> : <Ico d={ICONS.copy} color="#EDE7F2" size={18} />}
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Tapped an existing highlight → copy or remove it. */}
+      {/* Tapped an existing highlight → recolour, note, copy, or remove it. */}
       {!sel && hlMenu && (() => {
         const h = (item.highlights || []).find((x) => String(x.id) === hlMenu);
         if (!h) return null;
@@ -1320,35 +1600,66 @@ function Reader({ item, cats, onClose, onToggleRead, onDelete, onSetCategory, on
             padding: "0 16px calc(env(safe-area-inset-bottom, 0px) + 26px)",
           }}>
             <div style={{
-              display: "flex", gap: 6, alignItems: "center", flex: 1, maxWidth: 420,
-              background: P.surface, border: `1px solid ${P.border}`, borderRadius: 14,
-              padding: "10px 12px", boxShadow: "0 6px 22px rgba(46,54,40,0.25)",
+              display: "flex", flexDirection: "column", gap: 10, flex: 1, maxWidth: 440,
+              background: P.card, border: `1px solid ${P.border}`, borderRadius: 16,
+              padding: "12px 14px", boxShadow: "0 6px 22px rgba(34,30,36,0.25)",
             }}>
-              <Ico d={ICONS.highlighter} color={P.accent} size={15} />
-              <span style={{
-                color: P.mutedLight, fontSize: 13, flex: 1, minWidth: 0,
-                overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-                fontStyle: "italic",
-              }}>{h.text}</span>
-              <button onClick={() => copyHl(h)} title="Copy highlight" aria-label="Copy highlight"
-                style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
-                {hlCopied
-                  ? <Ico d={ICONS.check} color={P.accent} size={16} />
-                  : <Ico d={ICONS.copy} color={P.mutedLight} size={16} />}
-              </button>
-              <button onClick={() => { onRemoveHighlight(h.id); setHlMenu(null); }}
-                title="Remove highlight" aria-label="Remove highlight"
-                style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
-                <Ico d={ICONS.trash} color={P.danger} size={16} />
-              </button>
-              <button onClick={() => setHlMenu(null)} aria-label="Close highlight menu"
-                style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
-                <Ico d={ICONS.x} color={P.muted} size={15} />
-              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span style={{
+                  color: P.text, fontSize: 13, flex: 1, minWidth: 0, fontFamily: BODY,
+                  overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+                }}>“{h.text}”</span>
+                <button onClick={() => setHlMenu(null)} aria-label="Close highlight menu"
+                  style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+                  <Ico d={ICONS.x} color={P.muted} size={15} />
+                </button>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <SwatchRow value={hlTone(h.color)} onPick={(c) => onSetHighlight(h.id, { color: c })} />
+                <span style={{ flex: 1 }} />
+                <button onClick={() => setNoteFor(h.id)} title={h.note ? "Edit note" : "Add note"} aria-label={h.note ? "Edit note" : "Add note"}
+                  style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+                  <Ico d={ICONS.note} color={h.note ? P.accent : P.mutedLight} size={18} />
+                </button>
+                <button onClick={() => copyHl(h)} title="Copy highlight" aria-label="Copy highlight"
+                  style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+                  {hlCopied ? <Ico d={ICONS.check} color={P.accent} size={18} /> : <Ico d={ICONS.copy} color={P.mutedLight} size={18} />}
+                </button>
+                <button onClick={() => { onRemoveHighlight(h.id); setHlMenu(null); }}
+                  title="Remove highlight" aria-label="Remove highlight"
+                  style={{ background: "none", border: "none", cursor: "pointer", padding: 4, flexShrink: 0 }}>
+                  <Ico d={ICONS.trash} color={P.danger} size={18} />
+                </button>
+              </div>
+              {h.note && (
+                <p style={{ color: P.text, fontSize: 13, lineHeight: 1.45, margin: 0, paddingTop: 2 }}>{h.note}</p>
+              )}
             </div>
           </div>
         );
       })()}
+
+      {/* Per-article highlights panel (the highlighter icon up top). */}
+      {showHls && (
+        <HighlightsScreen
+          title="Highlights"
+          subtitle={`${myHls.length} in this article`}
+          highlights={myHls}
+          cats={cats}
+          onClose={() => setShowHls(false)}
+          onJump={(h) => { setShowHls(false); scrollToMark(h.id); }}
+          onEditNote={(h) => setNoteFor(h.id)}
+          onDelete={(h) => onRemoveHighlight(h.id)}
+          onViewAll={onViewAllHighlights ? () => { setShowHls(false); onViewAllHighlights(); } : null}
+        />
+      )}
+
+      {/* Annotate / edit a highlight's note. */}
+      {noteHl && (
+        <NoteModal note={noteHl.note || ""} quote={noteHl.text}
+          onClose={() => setNoteFor(null)}
+          onSave={(text) => onSetHighlight(noteHl.id, { note: text })} />
+      )}
     </div>
   );
 }
@@ -1481,9 +1792,8 @@ function Empty({ view, filtered, archive, searching }) {
   const icon = searching
     ? <Ico d={ICONS.search} color={P.muted} size={40} />
     : view === "quotes"
-    ? <span style={{ color: P.muted, fontSize: 44, fontFamily: "Georgia, serif" }}>“”</span>
+    ? <span style={{ color: P.muted, fontSize: 44, fontFamily: BODY, fontWeight: 700 }}>“”</span>
     : <Ico d={archive ? ICONS.archive
-        : view === "highlights" ? ICONS.highlighter
         : view === "sites" ? ICONS.globe
         : view === "links" ? ICONS.link : ICONS.bookmark}
         color={P.muted} size={40} />;
@@ -1494,7 +1804,6 @@ function Empty({ view, filtered, archive, searching }) {
       : ["Archive is empty", "Archive a read article from its card or the reader."]) :
     filtered ? ["Nothing here", "Try a different filter."] :
     view === "quotes" ? ["No quotes yet", "Tap + to save a line you love."] :
-    view === "highlights" ? ["No highlights yet", "Select a passage while reading and tap Highlight — it lands here."] :
     view === "sites" ? ["No websites yet", "Tap + to bookmark a site worth keeping."] :
     view === "links" ? ["No links yet", "Tap + to save a link."] :
     ["Nothing saved yet", "Tap + to save a URL or clip some text."];
@@ -1600,13 +1909,13 @@ function AuthScreen({ onSkip }) {
   return (
     <div style={{
       background: P.bg, minHeight: "100vh", color: P.text,
-      fontFamily: "system-ui, -apple-system, sans-serif",
+      fontFamily: HEAD,
       display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
       padding: "24px 20px",
     }}>
       <style>{`*{box-sizing:border-box}textarea,input{outline:none}input::placeholder{color:${P.muted}}@keyframes spin{to{transform:rotate(360deg)}}`}</style>
       <div style={{ width: "100%", maxWidth: 380 }}>
-        <h1 style={{ margin: "0 0 6px", fontSize: 26, fontWeight: 700, letterSpacing: "-0.2px", fontFamily: SERIF }}>Read Later</h1>
+        <h1 style={{ margin: "0 0 6px", fontSize: 26, fontWeight: 700, letterSpacing: "-0.2px", fontFamily: HEAD }}>Read Later</h1>
         <p style={{ color: P.muted, fontSize: 14, lineHeight: 1.6, margin: "0 0 26px" }}>
           {stage === "email"
             ? "Sign in with your email and your saves follow you across devices."
@@ -1888,6 +2197,7 @@ export default function App() {
   const [prefillUrl, setPrefillUrl] = useState("");
   const [reading, setReading] = useState(null);
   const [hlTarget, setHlTarget] = useState(null); // highlight to scroll to when the reader opens
+  const [showAllHl, setShowAllHl] = useState(false); // global "All highlights" screen
   const [readFilter, setReadFilter] = useState("all"); // "all" | "unread" | "read"
   const [searching, setSearching] = useState(false);
   const [q, setQ] = useState("");
@@ -2280,6 +2590,12 @@ export default function App() {
   const removeHighlight = (id, hlId) => {
     setItems(p => p.map(i => i.id === id ? { ...i, highlights: (i.highlights || []).filter(h => h.id !== hlId) } : i));
   };
+  // Patch a highlight in place (color / note) — rides the same per-item sync.
+  const updateHighlight = (id, hlId, patch) => {
+    setItems(p => p.map(i => i.id === id
+      ? { ...i, highlights: (i.highlights || []).map(h => h.id === hlId ? { ...h, ...patch } : h) }
+      : i));
+  };
   // Opening from the Highlights tab targets a passage; opening from a card
   // must clear any stale target or the reader would jump to it.
   const openReader = (id, target = null) => {
@@ -2367,15 +2683,15 @@ export default function App() {
   const readingItem = reading ? items.find(i => i.id === reading) : null;
 
   // Every highlight across every article (archive included), newest first,
-  // carrying enough of its article to render and reopen.
+  // carrying enough of its article to render, group, and reopen. Feeds the
+  // global "All highlights" screen (which does its own search + grouping).
   const allHighlights = useMemo(() =>
     items
-      .flatMap(i => (i.highlights || []).map(h => ({ ...h, itemId: i.id, itemTitle: i.title })))
+      .flatMap(i => (i.highlights || []).map(h => ({
+        ...h, itemId: i.id, itemTitle: i.title, itemSource: i.source, itemCategory: i.category,
+      })))
       .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)),
   [items]);
-  const shownHighlights = terms.length
-    ? allHighlights.filter(h => matchesTerms(`${h.text} ${h.itemTitle}`.toLowerCase(), terms))
-    : allHighlights;
 
   // Website category filter: counts per category, article-style. The bar is
   // always visible on the Websites tab — every site has a category.
@@ -2404,7 +2720,7 @@ export default function App() {
   }
 
   return (
-    <div style={{ background: P.bg, minHeight: "100vh", fontFamily: "system-ui, -apple-system, sans-serif", color: P.text }}>
+    <div style={{ background: P.bg, minHeight: "100vh", fontFamily: HEAD, color: P.text }}>
       <style>{`
         *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
         @keyframes spin{to{transform:rotate(360deg)}}
@@ -2412,9 +2728,9 @@ export default function App() {
         textarea,input{outline:none}
         textarea::placeholder,input::placeholder{color:${P.muted}}
         button{-webkit-tap-highlight-color:transparent}
-        .rl-article{color:${P.text};font-size:17px;line-height:1.75;margin:0 0 26px;overflow-wrap:break-word}
+        .rl-article{color:${P.text};font-family:${BODY};font-size:17px;line-height:1.75;margin:0 0 26px;overflow-wrap:break-word}
         .rl-article p{margin:0 0 1.1em}
-        .rl-article h1,.rl-article h2,.rl-article h3,.rl-article h4{color:${P.text};line-height:1.3;letter-spacing:-0.2px;margin:1.6em 0 0.6em}
+        .rl-article h1,.rl-article h2,.rl-article h3,.rl-article h4{color:${P.text};font-family:${HEAD};line-height:1.3;letter-spacing:-0.2px;margin:1.6em 0 0.6em}
         .rl-article h2{font-size:21px}.rl-article h3{font-size:18px}
         .rl-article a{color:${P.accent};text-decoration:none;border-bottom:1px solid ${P.accent}44}
         .rl-article img,.rl-article video{max-width:100%;height:auto;border-radius:10px;margin:14px 0}
@@ -2429,7 +2745,9 @@ export default function App() {
         .rl-article hr{border:none;border-top:1px solid ${P.border};margin:1.6em 0}
         .rl-article table{border-collapse:collapse;width:100%;font-size:14px;display:block;overflow-x:auto}
         .rl-article td,.rl-article th{border:1px solid ${P.border};padding:7px 10px;text-align:left}
-        mark.rl-hl{background:${P.accent}3D;color:${P.text};border-radius:3px;padding:0 1px;cursor:pointer}
+        mark.rl-hl{color:${P.text};border-radius:3px;padding:0 1px;cursor:pointer}
+        ${HL_ORDER.map((t) => `mark.rl-hl-${t}{background:${HL_COLORS[t].wash}}`).join("\n        ")}
+        ${HL_ORDER.map((t) => `mark.rl-note-${t}{box-shadow:inset 0 -0.16em 0 0 ${HL_COLORS[t].bar}}`).join("\n        ")}
       `}</style>
 
       {/* Header */}
@@ -2440,7 +2758,7 @@ export default function App() {
       }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
           <div>
-            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700, letterSpacing: "-0.2px", color: P.text, fontFamily: SERIF, display: "flex", alignItems: "center", gap: 7 }}>Read Later <Ico d={ICONS.leaf} color={P.accent} size={15} strokeWidth={1.8} /></h1>
+            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700, letterSpacing: "-0.2px", color: P.text, fontFamily: HEAD, display: "flex", alignItems: "center", gap: 7 }}>Read Later <Ico d={ICONS.leaf} color={P.accent} size={15} strokeWidth={1.8} /></h1>
             <p style={{ margin: 0, color: P.muted, fontSize: 12, marginTop: 1 }}>
               {!online && (
                 <span style={{ color: P.mutedLight, fontWeight: 600 }}>
@@ -2451,7 +2769,6 @@ export default function App() {
               {terms.length
                 ? (() => {
                     const n = view === "quotes" ? shownQuotes.length
-                      : view === "highlights" ? shownHighlights.length
                       : view === "sites" ? shownSites.length
                       : view === "links" ? shownLinks.length
                       : filtered.length;
@@ -2459,8 +2776,6 @@ export default function App() {
                   })()
                 : view === "quotes"
                 ? `${quotes.length} ${quotes.length === 1 ? "quote" : "quotes"}`
-                : view === "highlights"
-                ? `${allHighlights.length} ${allHighlights.length === 1 ? "highlight" : "highlights"}`
                 : view === "sites"
                 ? `${sites.length} ${sites.length === 1 ? "website" : "websites"}`
                 : view === "links"
@@ -2507,6 +2822,15 @@ export default function App() {
                 {readFilter !== "all" && (readFilter === "unread" ? "Unread" : "Read")}
               </button>
             )}
+            {view === "articles" && allHighlights.length > 0 && (
+              <button onClick={() => setShowAllHl(true)}
+                title="All highlights" aria-label="All highlights" style={{
+                background: P.pill, border: "1px solid transparent", color: P.muted,
+                borderRadius: 8, padding: "6px 11px", fontSize: 12, fontWeight: 600, cursor: "pointer",
+              }}>
+                <Ico d={ICONS.highlighter} color={P.muted} size={14} />
+              </button>
+            )}
             {view === "articles" && (
               <button onClick={() => { setArchiveMode(v => !v); setArchFilter("All"); }}
                 title={archiveMode ? "Back to reading list" : "Browse archive"}
@@ -2529,13 +2853,15 @@ export default function App() {
           </div>
         </div>
 
-        {/* View switcher: articles / quotes / websites / links */}
+        {/* View switcher: articles / quotes / websites / links. Highlights are
+            NOT a tab (Allysa's call 2026-12-09) — they live per-article and in
+            the global "All highlights" screen (the highlighter icon above). */}
         <div style={{
           display: "flex", gap: 5,
           marginBottom: view === "articles" || view === "sites" || searching ? 10 : 0,
           overflowX: "auto", scrollbarWidth: "none",
         }}>
-          {[["articles", "Articles"], ["highlights", "Highlights"], ["quotes", "Quotes"], ["sites", "Websites"], ["links", "Links"]].map(([key, label]) => {
+          {[["articles", "Articles"], ["quotes", "Quotes"], ["sites", "Websites"], ["links", "Links"]].map(([key, label]) => {
             const active = view === key;
             return (
               <button key={key} onClick={() => setView(key)} style={{
@@ -2643,14 +2969,6 @@ export default function App() {
                     onEdit={() => setEditingQuote(q)}
                     onDelete={() => delQuote(q.id)} />
                 )))
-          : view === "highlights"
-          ? (shownHighlights.length === 0
-              ? <Empty view="highlights" searching={terms.length > 0} />
-              : shownHighlights.map(h => (
-                  <HighlightCard key={`${h.itemId}:${h.id}`} hl={h}
-                    onOpen={() => openReader(h.itemId, h.id)}
-                    onDelete={() => removeHighlight(h.itemId, h.id)} />
-                )))
           : view === "sites"
           ? (shownSites.length === 0
               ? <Empty view="sites" filtered={siteCat !== "All"} searching={terms.length > 0} />
@@ -2690,6 +3008,8 @@ export default function App() {
           onProgress={(f) => setItemProgress(readingItem.id, f)}
           onAddHighlight={(hl) => addHighlight(readingItem.id, hl)}
           onRemoveHighlight={(hlId) => removeHighlight(readingItem.id, hlId)}
+          onSetHighlight={(hlId, patch) => updateHighlight(readingItem.id, hlId, patch)}
+          onViewAllHighlights={() => setShowAllHl(true)}
           scrollToHl={hlTarget}
           onToggleRead={() => toggleRead(readingItem.id)}
           onDelete={() => del(readingItem.id)}
@@ -2697,6 +3017,21 @@ export default function App() {
           onManage={() => setManagingCats(true)}
           onArchive={(kind) => archiveItem(readingItem.id, kind)}
           onRestore={() => restoreItem(readingItem.id)}
+        />
+      )}
+
+      {/* Global "All highlights" — the rescue screen, off the main header.
+          Opens over the reader too (zIndex 80), so "View all →" works mid-read. */}
+      {showAllHl && (
+        <HighlightsScreen
+          title="All highlights"
+          subtitle={`${allHighlights.length} ${allHighlights.length === 1 ? "highlight" : "highlights"} across your library`}
+          highlights={allHighlights}
+          cats={cats}
+          grouped searchable
+          onClose={() => setShowAllHl(false)}
+          onJump={(h) => { setShowAllHl(false); openReader(h.itemId, h.id); }}
+          onDelete={(h) => removeHighlight(h.itemId, h.id)}
         />
       )}
 
@@ -2757,7 +3092,7 @@ export default function App() {
           background: P.text, color: P.bg, borderRadius: 12,
           padding: "10px 16px", fontSize: 13, fontWeight: 600,
           overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-          boxShadow: "0 6px 24px rgba(46,54,40,0.28)",
+          boxShadow: "0 6px 24px rgba(34,30,36,0.28)",
         }}>{toast}</div>
       )}
     </div>
