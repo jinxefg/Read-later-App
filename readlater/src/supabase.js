@@ -1,22 +1,20 @@
-// Supabase client — auth + cross-device sync live behind these two env vars.
-// Both are set in Vercel (and .env.local for dev); the publishable key is
-// designed for browsers, but we still keep it out of git. When the vars are
-// absent the app runs exactly as before: local-only, no login, no sync.
-import { createClient } from "@supabase/supabase-js";
+// Supabase REMOVED — interim local-only mode (2026-12-09, Allysa's call).
+//
+// The whole fleet is moving OFF Supabase: its free-tier auto-pause kept taking
+// the apps down (Read Later got bitten twice — Aug 6 and Dec 8). Until the
+// PocketBase host is up, Read Later runs purely local — IndexedDB only, no
+// sign-in, no network sync. That's exactly the path the app already took
+// whenever the backend env vars were absent; this module just makes it
+// unconditional so a deploy can't accidentally re-point at the dead host.
+//
+// syncConfigured is hard-false, so App.jsx never builds a sync engine, never
+// renders the login screen, and never makes a Supabase call. Nothing here
+// imports @supabase/supabase-js anymore.
+//
+// Reversing this is the PocketBase port: swap this module for a PocketBase
+// client and re-point createSyncEngine at it. The merge engine in sync.js is
+// untouched and still carries the whole diff/merge/LWW design.
+// See projects/pocketbase-migration/READLATER-PILOT.md.
 
-const url = import.meta.env.VITE_SUPABASE_URL;
-const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-
-export const syncConfigured = Boolean(url && key);
-
-export const supabase = syncConfigured
-  ? createClient(url, key, {
-      auth: {
-        // The magic-link redirect lands with tokens in the URL hash —
-        // detectSessionInUrl picks them up and stores the session.
-        detectSessionInUrl: true,
-        persistSession: true,
-        autoRefreshToken: true,
-      },
-    })
-  : null;
+export const syncConfigured = false;
+export const supabase = null;
